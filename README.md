@@ -77,6 +77,7 @@ el proceso `proxy` que tú levantaste (Ctrl-C lo baja).
 
 ```bash
 autotier route "tu prompt real"     # dry-run: que decidiría y por qué, $0
+autotier route --pin frontier-tier "tu prompt"  # previsualiza tier forzado ($0, no entrena)
 autotier doctor --proxy URL         # PASS/FAIL: proxy, modelos, ruteo con ahorro
 autotier status                     # ahorro_vs_frontera, quality pass, decisor por request
 ```
@@ -88,7 +89,7 @@ apágalo y abre un issue con el log.
 **Vetar un modelo (antes y durante).** `--deny` en proxy/agent/MCP/route,
 o headers `X-Autotier-Deny` / campo `deny` por request. Si el veto no deja
 alternativa, **falla cerrado con error** — nunca corre un tier prohibido en
-silencio, ni siquiera por escalación del cascade. `--pin` (o `X-Autotier-Pin`)
+silencio, ni siquiera por escalación del cascade. `--pin` en proxy/agent/route (o `X-Autotier-Pin`/campo `pin`)`
 fuerza un tier exacto para ese request; lo pineado no entrena al bandit.
 El pin de agente fijo siempre gana sobre learn.
 
