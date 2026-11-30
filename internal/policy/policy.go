@@ -135,6 +135,15 @@ func DecideWith(complexity float64, domain string, mode Mode, minTierOverride st
 	if mode != ModeBalance && mode != ModeIntelligence {
 		mode = ModeCost
 	}
+	// Piso fail-closed: typo o alias sin normalizar nunca se ignora en
+	// silencio (el proxy/agent pasan el flag crudo; route ya normaliza).
+	if strings.TrimSpace(minTierOverride) != "" {
+		norm, ok := NormalizeTier(minTierOverride)
+		if !ok {
+			return Decision{}, fmt.Errorf("min-tier desconocido: %q (usa haiku|balanced|frontier o sus IDs)", minTierOverride)
+		}
+		minTierOverride = norm
+	}
 	floor := QualityFloor(mode)
 	base, steps := tierForComplexity(complexity)
 

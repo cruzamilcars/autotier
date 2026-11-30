@@ -121,11 +121,22 @@ func cmdProxy(args []string) int {
 		fmt.Println("error:", err)
 		return 1
 	}
+	// Piso fail-closed: typo en --min-tier no arranca (antes se ignoraba en
+	// silencio y los alias como "haiku" no aplicaban). route ya valida igual.
+	minTierNorm := ""
+	if strings.TrimSpace(*minTier) != "" {
+		norm, ok := policy.NormalizeTier(*minTier)
+		if !ok {
+			fmt.Println("error: min-tier desconocido:", *minTier, "(usa haiku|balanced|frontier o sus IDs)")
+			return 1
+		}
+		minTierNorm = norm
+	}
 	srv := proxy.New(proxy.Config{
 		UpstreamURL: *upstream, Mock: *mock || *upstream == "",
 		UpstreamAPIKey: apiKeyOrEnv(*apiKey),
 		LogPath:        *logPath, Mode: policy.Mode(*mode),
-		MinTier: *minTier, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
+		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,
 	})
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)

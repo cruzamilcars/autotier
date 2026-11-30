@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (min-tier fail-closed)
+
+- `--min-tier` fail-closed en todo el path: `proxy` valida al arrancar
+  (typo = no arranca, antes se ignoraba en silencio) y `DecideWith`
+  normaliza alias (`sonnet`->balanced, case-insensitive) o devuelve error.
+  El piso nunca baja calidad ni viola `deny` (ya era error).
+- Tests: `TestDecideWithMinTierTypoFailClosed`, `...Alias`,
+  `...CaseInsensitive` en `internal/policy/policy_mintier_test.go`.
+
 ## Unreleased (dsh-plugin)
 
 - `plugins/dsh-plugin-autotier`: tool plugin (`autotier_route/call/status`)
