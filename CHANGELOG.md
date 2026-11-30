@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (bench: generacion 2026 cableada + huerfanos visibles)
+
+- `aliasMap`: sonnet-5 y sonnet-4-5 -> familia balanced, kimi-k2-6 -> kimi-k2.5,
+  opus-4-7 -> opus-5. Estaban publicados en `internal/bench/data/` (Sep 2026)
+  pero la ingesta los ignoraba en silencio (balanced-code n 4->7,
+  balanced-reasoning 4->7; blends sin cambio, no requiere `import --write`).
+- `bench report` ahora lista scores huerfanos (publicados, no consumidos por
+  ningun alias ni excluidos): la proxima generacion se ve, no se pierde.
+- Tests: `TestAliasMapCoversPublishedScores`, `TestOrphans` en
+  `internal/bench/bench_test.go`. `go vet` + `go test ./...` + eval 6/6 OK.
+
 ## Unreleased (min-tier fail-closed)
 
 - `--min-tier` fail-closed en todo el path: `proxy` valida al arrancar

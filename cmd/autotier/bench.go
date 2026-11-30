@@ -65,6 +65,12 @@ func benchReport(args []string, write bool) int {
 		fmt.Printf("  - %s [%s] %s (%s) peso=%.1f recencia=%.2f scores=%d excl=%d\n",
 			s.Name, s.Domain, s.URL, s.Date, s.Weight, ew[s.Name], len(s.Scores), len(s.Exclude))
 	}
+	if orphans := bench.Orphans(sources); len(orphans) > 0 {
+		fmt.Println("huerfanos (scores publicados que ningun alias consume; agrega la familia a aliasMap o excluyelos con nota):")
+		for _, o := range orphans {
+			fmt.Printf("  ! %s\n", o)
+		}
+	}
 	if !write || !*doWrite {
 		fmt.Println("(solo reporte; `bench import --write` para aplicar)")
 		return 0
