@@ -63,7 +63,7 @@ func usage() {
 	fmt.Println("  agent  list|show <nombre>|call <nombre> \"tarea @otro\" [--context f] [--to otro] [--learn learn.json]")
 	fmt.Println("  learn  status|reset [--learn learn.json]")
 	fmt.Println("  bench  report|import [--bench-dir internal/bench/data] [--write]")
-	fmt.Println("  route  [--mode cost] [--deny ...] [--min-tier ...] [--max-cost N] [--learn f] \"prompt\"  (dry-run, $0)")
+	fmt.Println("  route  [--mode cost] [--deny ...] [--min-tier ...] [--pin ...] [--max-cost N] [--learn f] \"prompt\"  (dry-run, $0)")
 	fmt.Println("  doctor [--proxy URL] [--agents-dir agents]  (¿esta activo y decide de verdad?)")
 	fmt.Println("  (nota: los --flags van ANTES de los posicionales, limite del parser stdlib)")
 }

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (route --pin: dry-run del tier forzado)
+
+- `route --pin <tier|alias>`: previsualiza costo y ahorro del tier forzado
+  ($0, 0 llamadas), en paridad con proxy (campo `pin`/`X-Autotier-Pin`) y
+  `agent call --pin`. Fail-closed como el resto: typo = error, pin en
+  `deny` = error. Lo pineado no entrena: con `--pin` se omite el override
+  de learn y la salida lo dice.
+- La linea `decision=` de `route` ahora incluye `decider=pin|rules`
+  (salida humana, nadie la parseaba).
+- Tests: `TestRoutePinForcesTier`, `TestRoutePinAlias`,
+  `TestRoutePinTypoFailClosed`, `TestRoutePinDeniedFailClosed`,
+  `TestRouteNoPinStillRules` en `cmd/autotier/route_test.go`.
+
 ## Unreleased (bench: generacion 2026 cableada + huerfanos visibles)
 
 - `aliasMap`: sonnet-5 y sonnet-4-5 -> familia balanced, kimi-k2-6 -> kimi-k2.5,
