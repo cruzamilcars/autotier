@@ -35,16 +35,51 @@ type Source struct {
 }
 
 // aliasMap: ejemplo del catalogo -> aliases aceptados en datos.
+// Familias, no SKUs exactos: cada generacion nueva de la misma familia se
+// agrega aqui; `bench report` avisa de scores huerfanos (no consumidos por
+// ningun alias) para que la obsolescencia del mapa sea visible, no silenciosa.
 var aliasMap = map[string][]string{
 	"claude-haiku-4-5":  {"claude-haiku-4-5"},
 	"gpt-4o-mini":       {"gpt-4o-mini"},
 	"kimi-k2-lite":      {},
-	"claude-sonnet-4-6": {"claude-sonnet-4-6"},
+	"claude-sonnet-4-6": {"claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-4-5"},
 	"gpt-5.x":           {"gpt-5-2", "gpt-5-1", "gpt-5"},
-	"kimi-k2.5":         {"kimi-k2-5"},
-	"claude-opus-5":     {"claude-opus-5", "claude-opus-4-8", "claude-opus-4-6", "claude-opus-4-5"},
+	"kimi-k2.5":         {"kimi-k2-5", "kimi-k2-6"},
+	"claude-opus-5":     {"claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5"},
 	"gpt-5.x-high":      {"gpt-5-2", "gpt-5-1"},
 	"kimi-k2-thinking":  {"kimi-k2-thinking"},
+}
+
+// consumedAliases aplana aliasMap a lowercase para detectar huerfanos.
+func consumedAliases() map[string]bool {
+	out := map[string]bool{}
+	for _, als := range aliasMap {
+		for _, al := range als {
+			out[strings.ToLower(al)] = true
+		}
+	}
+	return out
+}
+
+// Orphans devuelve "fuente:alias=valor" de scores presentes en los datos que
+// ningun alias consume (y no estan excluidos): SKUs nuevos que la ingesta
+// ignora en silencio. Vacío = todo lo publicado se usa o se excluye con nota.
+func Orphans(sources []Source) []string {
+	consumed := consumedAliases()
+	var out []string
+	for _, src := range sources {
+		for alias, v := range src.Scores {
+			if consumed[alias] {
+				continue
+			}
+			if _, excluded := src.Exclude[alias]; excluded {
+				continue
+			}
+			out = append(out, src.Name+":"+alias+"="+strconv.FormatFloat(v, 'f', 1, 64))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Evidence es el promedio 0-10 por tier para un dominio, con n modelos.
