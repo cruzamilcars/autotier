@@ -243,6 +243,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	prompt := lastUserText(req.Messages)
 
+	// Senal de clasificacion: los mensajes role=system se anteponen igual
+	// que el system top-level de /v1/messages (paridad: el mismo request ya
+	// no rutea barato en OpenAI y frontera en Anthropic). El payload que se
+	// ejecuta y el path de agentes siguen usando el prompt de usuario.
+	signal := prompt
+	if sys := systemText(req.Messages); strings.TrimSpace(sys) != "" {
+		signal = "System: " + sys + "\n\n" + prompt
+	}
+
 	// Via agentes nombrados: campo "agent", header X-Autotier-Agent,
 	// o @menciones (orquestador por defecto). Incluye delegacion.
 	agentName := req.Agent
@@ -257,13 +266,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hasImage := strings.Contains(strings.ToLower(prompt), "[image]") ||
-		strings.Contains(strings.ToLower(prompt), "screenshot")
-	complexity := classifier.Score(prompt, false, hasImage, len(req.Messages))
-	domain := classifier.DetectDomain(prompt)
+	hasImage := strings.Contains(strings.ToLower(signal), "[image]") ||
+		strings.Contains(strings.ToLower(signal), "screenshot")
+	complexity := classifier.Score(signal, false, hasImage, len(req.Messages))
+	domain := classifier.DetectDomain(signal)
 
-	// Cache exacta: mismo modelo+prompt ahorra quota free.
-	key := cacheKey(req.Model, "", prompt)
+	// Cache exacta: mismo modelo+senal ahorra quota free.
+	key := cacheKey(req.Model, "", signal)
 	s.mu.Lock()
 	if hit, ok := s.cache[key]; ok {
 		s.mu.Unlock()
@@ -282,7 +291,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 
-	estIn := estimateTokens(prompt)
+	estIn := estimateTokens(signal)
 	estOut := req.MaxTokens
 	if estOut <= 0 {
 		estOut = 512

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased (chat completions: content array + system OpenAI)
+
+- `/v1/chat/completions` acepta `content` como string o array de partes
+  (`text`/`image_url`), la forma real que mandan los SDKs OpenAI-compatibles
+  (Cursor, Aider, Codex CLI, Windsurf Cascade, Kimi/OpenRouter) en cuanto hay
+  imagen. Antes la forma array devolvia 400 "bad json": ese trafico
+  multimodal no ruteaba (mismo hueco que se cerro en `/v1/messages`, pero en
+  el path que sirve a mas harnesses).
+- Partes `image_url` propagan la senal multimodal con la misma sentinela
+  `[image]` del resto de paths (paridad de clasificador: +0.15 complejidad);
+  el payload `image_url` (url o data: base64) no cuenta como texto, asi no
+  infla `prompt_tokens` ni el costo estimado. Partes desconocidas/futuras
+  (`input_audio`, ...) se ignoran sin fallar.
+- Los mensajes `role=system` alimentan dominio/complejidad (antepuestos como
+  `System: ...`, paridad con `system` top-level de Anthropic): el mismo
+  request ya no rutea barato en OpenAI y frontera en Anthropic. Sin system ni
+  array el resultado es identico (cero regresion). Solo stdlib, sin deps
+  nuevas (go.mod intacto).
+- Tests: paridad array/string, image_url sube tier (haiku->balanced),
+  base64 no cuenta tokens, partes futuras ignoradas, system mueve a frontera
+  en `internal/proxy/openai_test.go`. `go vet` + `go test ./...` + eval 6/6 +
+  e2e contra proxy mock OK.
+
 ## Unreleased (anthropic content blocks: /v1/messages acepta string o array + system)
 
 - `/v1/messages` acepta `content` como string o array de bloques tipados

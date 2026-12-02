@@ -96,6 +96,10 @@ En `/v1/messages` (Anthropic: Claude Code, Cline, Windsurf) `pin`, `deny` y
 `content` acepta string o array de bloques (`text`/`image`/`document`/
 `tool_use`/`tool_result`) y `system` viaja top-level (string o bloques);
 la senal multimodal clasifica igual que en OpenAI.
+En `/v1/chat/completions` `content` tambien acepta array de partes
+(`text`/`image_url`; el payload de imagen no cuenta como tokens) y los
+mensajes `role=system` alimentan la clasificacion igual que `system` en
+Anthropic. Partes/bloques futuros se ignoran sin 400.
 El pin de agente fijo siempre gana sobre learn.
 
 **¿Puedo pararlo a mitad?** En CLI sí (Ctrl-C, es tu proceso). En proxy cada
