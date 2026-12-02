@@ -91,6 +91,8 @@ o headers `X-Autotier-Deny` / campo `deny` por request. Si el veto no deja
 alternativa, **falla cerrado con error** — nunca corre un tier prohibido en
 silencio, ni siquiera por escalación del cascade. `--pin` en proxy/agent/route (o `X-Autotier-Pin`/campo `pin`)`
 fuerza un tier exacto para ese request; lo pineado no entrena al bandit.
+En `/v1/messages` (Anthropic: Claude Code, Cline, Windsurf) `pin`, `deny` y
+`tests_failed` viajan en el cuerpo igual que en `/v1/chat/completions`.
 El pin de agente fijo siempre gana sobre learn.
 
 **¿Puedo pararlo a mitad?** En CLI sí (Ctrl-C, es tu proceso). En proxy cada

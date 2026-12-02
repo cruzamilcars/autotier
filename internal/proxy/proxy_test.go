@@ -55,3 +55,45 @@ func TestModelsEndpoint(t *testing.T) {
 		t.Fatalf("models mal: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// Paridad Anthropic: pin/deny/tests_failed en el cuerpo de /v1/messages
+// deben viajar al flujo interno igual que en /v1/chat/completions.
+// Antes se caian en silencio: pedir pin por cuerpo decidia por reglas.
+func TestAnthropicPinBodyForcesTier(t *testing.T) {
+	s := testServer()
+	body := `{"model":"auto","max_tokens":64,"pin":"frontier-tier","messages":[{"role":"user","content":"lista los archivos"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"autotier_tier":"frontier-tier"`) {
+		t.Fatalf("pin por cuerpo ignorado en /v1/messages: %s", rec.Body.String())
+	}
+}
+
+func TestAnthropicPinDeniedFailClosed(t *testing.T) {
+	s := testServer()
+	body := `{"model":"auto","max_tokens":64,"pin":"frontier-tier","deny":"frontier-tier","messages":[{"role":"user","content":"lista los archivos"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("pin en deny debio fallar cerrado, code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAnthropicDenyBodyBlocksTier(t *testing.T) {
+	s := testServer()
+	// Fail-closed: vetar haiku en un prompt trivial (base haiku, sin
+	// alternativa por debajo) debe dar 400, nunca responder en silencio
+	// desde el tier vetado. Si deny se ignorara, daria 200 con haiku-tier.
+	body := `{"model":"auto","max_tokens":64,"deny":"haiku-tier","messages":[{"role":"user","content":"lista los archivos"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("deny por cuerpo ignorado en /v1/messages: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
