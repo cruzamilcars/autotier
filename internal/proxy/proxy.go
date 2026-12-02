@@ -465,10 +465,13 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Model     string `json:"model"`
-		MaxTokens int    `json:"max_tokens"`
-		Agent     string `json:"agent,omitempty"`
-		Messages  []struct {
+		Model       string `json:"model"`
+		MaxTokens   int    `json:"max_tokens"`
+		Agent       string `json:"agent,omitempty"`
+		Pin         string `json:"pin,omitempty"`
+		Deny        string `json:"deny,omitempty"`
+		TestsFailed bool   `json:"tests_failed,omitempty"`
+		Messages    []struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"messages"`
@@ -483,7 +486,11 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		msgs = append(msgs, chatMessage{Role: m.Role, Content: m.Content})
 	}
 	// Reusa el handler OpenAI construyendo un sub-request.
-	sub, _ := json.Marshal(chatRequest{Model: in.Model, Messages: msgs, MaxTokens: in.MaxTokens, Agent: in.Agent})
+	// Paridad cuerpo: pin/deny/tests_failed viajan igual que en
+	// /v1/chat/completions (antes se caian en silencio y el router
+	// decidia por reglas aunque el cliente pidiera pin). Headers
+	// X-Autotier-Pin/Deny ya funcionaban por copia de r.Header.
+	sub, _ := json.Marshal(chatRequest{Model: in.Model, Messages: msgs, MaxTokens: in.MaxTokens, Agent: in.Agent, Pin: in.Pin, Deny: in.Deny, TestsFailed: in.TestsFailed})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header
 	rec := &captureWriter{header: http.Header{}}

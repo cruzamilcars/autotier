@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (anthropic pin/deny: paridad de cuerpo en /v1/messages)
+
+- `/v1/messages` acepta `pin`, `deny` y `tests_failed` en el cuerpo JSON y
+  los reenvia al flujo interno (antes se caian en silencio: pedir pin por
+  cuerpo decidia por reglas). Paridad con `/v1/chat/completions` (campo +
+  header `X-Autotier-Pin`/`X-Autotier-Deny`) y con `route --pin` (#3).
+  Fail-closed igual: typo = 400, pin en deny = 400.
+- Tests: `TestAnthropicPinBodyForcesTier`,
+  `TestAnthropicPinDeniedFailClosed`, `TestAnthropicDenyBodyBlocksTier` en
+  `internal/proxy/proxy_test.go`. `go vet` + `go test ./...` + eval 6/6 OK.
+
 ## Unreleased (route --pin: dry-run del tier forzado)
 
 - `route --pin <tier|alias>`: previsualiza costo y ahorro del tier forzado
