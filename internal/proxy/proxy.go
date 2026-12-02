@@ -471,7 +471,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		Pin         string `json:"pin,omitempty"`
 		Deny        string `json:"deny,omitempty"`
 		TestsFailed bool   `json:"tests_failed,omitempty"`
-		Messages  []struct {
+		Messages    []struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"messages"`
