@@ -93,6 +93,9 @@ silencio, ni siquiera por escalación del cascade. `--pin` en proxy/agent/route 
 fuerza un tier exacto para ese request; lo pineado no entrena al bandit.
 En `/v1/messages` (Anthropic: Claude Code, Cline, Windsurf) `pin`, `deny` y
 `tests_failed` viajan en el cuerpo igual que en `/v1/chat/completions`.
+`content` acepta string o array de bloques (`text`/`image`/`document`/
+`tool_use`/`tool_result`) y `system` viaja top-level (string o bloques);
+la senal multimodal clasifica igual que en OpenAI.
 El pin de agente fijo siempre gana sobre learn.
 
 **¿Puedo pararlo a mitad?** En CLI sí (Ctrl-C, es tu proceso). En proxy cada

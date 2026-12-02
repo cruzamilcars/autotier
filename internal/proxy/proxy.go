@@ -459,38 +459,26 @@ func mockComplete(tier, prompt string, forcePoor bool) string {
 
 // handleAnthropic acepta /v1/messages y lo traduce al flujo interno,
 // respondiendo en forma Anthropic minima. Suficiente para Cline/Windsurf/Cursor.
+// Acepta content como string o array de bloques (la forma real que mandan
+// Claude Code/Cline/Windsurf) y system top-level string o bloques;
+// ver flattenAnthropic en anthropic.go.
 func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var in struct {
-		Model       string `json:"model"`
-		MaxTokens   int    `json:"max_tokens"`
-		Agent       string `json:"agent,omitempty"`
-		Pin         string `json:"pin,omitempty"`
-		Deny        string `json:"deny,omitempty"`
-		TestsFailed bool   `json:"tests_failed,omitempty"`
-		Messages    []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"messages"`
-	}
 	b, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err := json.Unmarshal(b, &in); err != nil {
+	flat, err := flattenAnthropic(b)
+	if err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
-	}
-	msgs := make([]chatMessage, 0, len(in.Messages))
-	for _, m := range in.Messages {
-		msgs = append(msgs, chatMessage{Role: m.Role, Content: m.Content})
 	}
 	// Reusa el handler OpenAI construyendo un sub-request.
 	// Paridad cuerpo: pin/deny/tests_failed viajan igual que en
 	// /v1/chat/completions (antes se caian en silencio y el router
 	// decidia por reglas aunque el cliente pidiera pin). Headers
 	// X-Autotier-Pin/Deny ya funcionaban por copia de r.Header.
-	sub, _ := json.Marshal(chatRequest{Model: in.Model, Messages: msgs, MaxTokens: in.MaxTokens, Agent: in.Agent, Pin: in.Pin, Deny: in.Deny, TestsFailed: in.TestsFailed})
+	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header
 	rec := &captureWriter{header: http.Header{}}

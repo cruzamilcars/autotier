@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased (anthropic content blocks: /v1/messages acepta string o array + system)
+
+- `/v1/messages` acepta `content` como string o array de bloques tipados
+  (`text`, `image`, `document`, `tool_use`, `tool_result`) y `system`
+  top-level como string o bloques, igual que la API real de Anthropic.
+  Antes la forma array devolvia 400 "bad json": el trafico real de Claude
+  Code/Cline/Windsurf con imagen o tool use no ruteaba.
+- Bloques `image`/`document` propagan la senal multimodal con la misma
+  sentinela `[image]` del path OpenAI (paridad de clasificador: +0.15
+  complejidad); `system` se antepone al texto para dominio/complejidad.
+  Sin bloques ni system el resultado es identico (cero regresion).
+- Bloques desconocidos/futuros se ignoran sin fallar: el router sigue
+  decidiendo con el texto disponible en vez de 400 ante extensiones de la
+  API. Solo stdlib, sin deps nuevas (go.mod intacto).
+- Tests: paridad array/string, image, agentic loop (tool_use/tool_result),
+  system string/bloques, bloques futuros ignorados, flatten idempotente
+  en `internal/proxy/anthropic_test.go`. `go vet` + `go test ./...` +
+  eval 6/6 + e2e contra proxy mock OK.
+
 ## Unreleased (anthropic pin/deny: paridad de cuerpo en /v1/messages)
 
 - `/v1/messages` acepta `pin`, `deny` y `tests_failed` en el cuerpo JSON y
