@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased (proxy: senal agentica + max_completion_tokens)
+
+- El trafico con herramientas clasifica como agentico (+0.15 complejidad,
+  igual que `[image]`): `tools` top-level, `tool_calls` y mensajes
+  `role=tool` en `/v1/chat/completions`, bloques `tool_use`/`tool_result`/
+  `mcp_*` en `/v1/messages`. Antes un loop de Cursor/Cline/Claude Code
+  ruteaba como prompt simple (el trafico dominante de 2026 iba al tier
+  barato aunque fuera multi-paso). El texto de `tool_result` no se mezcla
+  en la senal (salidas enormes desestabilizarian tokens estimados y cache);
+  la agencia viaja como flag y entra en la clave de cache.
+- `max_completion_tokens` manda sobre el deprecado `max_tokens` para
+  presupuesto y cascade: ignorarlo subestimaba el costo (los SDKs nuevos
+  ya no mandan `max_tokens`) y el techo `max-cost` no mordia. Tambien vale
+  en la via de agentes (`serveAgent`).
+- `tool_choice`, `reasoning_effort`, `response_format` (OpenAI) y
+  `thinking`, `tool_choice` (Anthropic) se aceptan sin 400 aunque aun no
+  se exploten: anti-obsolescencia ante la API real. `lastUserText` salta
+  mensajes vacios (el ultimo "user" de un loop suele ser solo tool_result)
+  para que la tarea original siga mandando.
+- Tests: tools top-level y tool_calls suben tier en ambos paths, loop
+  Anthropic terminado en tool_result, presupuesto con max_completion_tokens
+  (`budget_exceeded`), paridad `Score`/`ScoreFull`, campos nuevos sin 400
+  en `internal/proxy/*_test.go` + `internal/classifier/tools_test.go`.
+  `go vet` + `go test ./...` + eval 6/6 + e2e contra proxy mock OK.
+
 ## Unreleased (chat completions: content array + system OpenAI)
 
 - `/v1/chat/completions` acepta `content` como string o array de partes
