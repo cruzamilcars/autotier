@@ -312,7 +312,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 		http.Error(w, "registry: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	maxT := req.MaxTokens
+	maxT := effectiveOutTokens(req)
 	if maxT <= 0 {
 		maxT = 512
 	}

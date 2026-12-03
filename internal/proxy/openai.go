@@ -15,10 +15,11 @@ import (
 //
 // Solo stdlib, sin deps nuevas: el go.mod no se toca.
 
-// openAIContent es el texto aplanado + senal multimodal de un content.
+// openAIContent es el texto aplanado + senales de un content.
 type openAIContent struct {
 	Text     string
 	HasImage bool
+	HasTools bool
 }
 
 // parseOpenAIContent acepta string o []partes. Partes desconocidas o futuras
@@ -55,11 +56,15 @@ func parseOpenAIContent(raw json.RawMessage) openAIContent {
 		case "image_url", "image":
 			out.HasImage = true
 		default:
-			// Parte futura o de otro dialecto: se ignora sin romper el
-			// ruteo, salvo que traiga image_url (forma no canonica de
-			// imagen), que si propaga la senal multimodal.
+			// Parte futura o de otro dialecto: se ignora sin fallar, salvo
+			// que traiga image_url (forma no canonica de imagen) o nombre de
+			// herramienta (dialectos que embeben tool_use en el array: la
+			// agencia viaja como flag, igual que en el path Anthropic).
 			if len(bytes.TrimSpace(p.ImageURL)) != 0 {
 				out.HasImage = true
+			}
+			if strings.Contains(strings.ToLower(p.Type), "tool") {
+				out.HasTools = true
 			}
 		}
 	}
@@ -71,15 +76,25 @@ func parseOpenAIContent(raw json.RawMessage) openAIContent {
 // (text/image_url/...). Sin partes el resultado es identico al anterior:
 // el texto se aplana y la imagen viaja como sentinela "[image]", la misma
 // que ya entiende handleChat (paridad con el path Anthropic).
+// Ademas captura la senal agentica sin romper el wire format: mensajes
+// assistant con tool_calls y mensajes role=tool (results) marcan HasTools,
+// igual que el array top-level "tools". Todo lo demas (tool_choice,
+// reasoning_effort, response_format, ...) se ignora sin 400:
+// anti-obsolescencia ante extensiones de la API.
 func (m *chatMessage) UnmarshalJSON(b []byte) error {
 	var in struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
+		Role      string          `json:"role"`
+		Content   json.RawMessage `json:"content"`
+		ToolCalls json.RawMessage `json:"tool_calls"`
+		ToolCall  string          `json:"tool_call_id"`
+		HasTools  bool            `json:"has_tools"`
 	}
 	if err := json.Unmarshal(b, &in); err != nil {
 		return err
 	}
 	m.Role = in.Role
+	m.ToolCallID = in.ToolCall
+	m.ToolCalls = in.ToolCalls
 	c := parseOpenAIContent(in.Content)
 	m.Content = c.Text
 	if c.HasImage && !strings.Contains(m.Content, "[image]") {
@@ -88,6 +103,8 @@ func (m *chatMessage) UnmarshalJSON(b []byte) error {
 		}
 		m.Content += "[image]"
 	}
+	m.HasTools = in.HasTools || c.HasTools ||
+		nonEmptyArray(in.ToolCalls) || in.Role == "tool"
 	return nil
 }
 

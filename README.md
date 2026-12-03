@@ -100,6 +100,12 @@ En `/v1/chat/completions` `content` tambien acepta array de partes
 (`text`/`image_url`; el payload de imagen no cuenta como tokens) y los
 mensajes `role=system` alimentan la clasificacion igual que `system` en
 Anthropic. Partes/bloques futuros se ignoran sin 400.
+Lo agentico tambien clasifica: `tools` top-level, `tool_calls` y mensajes
+`role=tool` (OpenAI) o bloques `tool_use`/`tool_result` (Anthropic) suman
++0.15 de complejidad como `[image]` — un loop con herramientas no rutea
+como prompt simple. `max_completion_tokens` manda sobre el deprecado
+`max_tokens` para el presupuesto (`tool_choice`, `reasoning_effort`,
+`response_format`, `thinking` se aceptan sin 400).
 El pin de agente fijo siempre gana sobre learn.
 
 **¿Puedo pararlo a mitad?** En CLI sí (Ctrl-C, es tu proceso). En proxy cada

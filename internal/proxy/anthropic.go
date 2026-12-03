@@ -18,10 +18,11 @@ import (
 //
 // Solo stdlib, sin deps nuevas: el go.mod no se toca.
 
-// anthropicContent es el texto aplanado + senal multimodal de un content.
+// anthropicContent es el texto aplanado + senales de un content.
 type anthropicContent struct {
 	Text     string
 	HasImage bool
+	HasTools bool
 }
 
 // parseAnthropicContent acepta string o []bloques. Bloques desconocidos o
@@ -55,6 +56,17 @@ func parseAnthropicContent(raw json.RawMessage) anthropicContent {
 			sb.WriteString(b.Text)
 		case "image", "document":
 			out.HasImage = true
+		default:
+			// tool_use / tool_result / mcp_tool_use_* / bloques futuros de
+			// agencia: viajan como flag, no rompen el ruteo. El texto de
+			// tool_result (listados, errores) NO se mezcla en la senal: son
+			// salidas de herramienta, a veces enormes, que inflarian tokens
+			// estimados y desestabilizarian el cache; la tarea la da el
+			// ultimo texto de usuario (ver lastUserText).
+			if strings.Contains(strings.ToLower(b.Type), "tool") ||
+				strings.Contains(strings.ToLower(b.Type), "mcp") {
+				out.HasTools = true
+			}
 		}
 	}
 	out.Text = sb.String()
@@ -75,7 +87,13 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		Deny        string          `json:"deny,omitempty"`
 		TestsFailed bool            `json:"tests_failed,omitempty"`
 		System      json.RawMessage `json:"system"`
-		Messages    []struct {
+		// Aceptados sin 400 aunque el flujo interno aun no los explote:
+		// anti-obsolescencia ante la API real (tools del agentic loop,
+		// thinking de razonamiento, tool_choice del harness).
+		Tools      json.RawMessage `json:"tools,omitempty"`
+		Thinking   json.RawMessage `json:"thinking,omitempty"`
+		ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+		Messages   []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
@@ -89,13 +107,18 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		TestsFailed: in.TestsFailed,
 	}
 	anyImage := false
+	anyTools := nonEmptyArray(in.Tools)
 	for _, m := range in.Messages {
 		c := parseAnthropicContent(m.Content)
 		if c.HasImage {
 			anyImage = true
 		}
-		out.Messages = append(out.Messages, chatMessage{Role: m.Role, Content: c.Text})
+		if c.HasTools {
+			anyTools = true
+		}
+		out.Messages = append(out.Messages, chatMessage{Role: m.Role, Content: c.Text, HasTools: c.HasTools})
 	}
+	out.HasTools = anyTools
 	if sys := parseAnthropicContent(in.System); strings.TrimSpace(sys.Text) != "" {
 		placed := false
 		for i := range out.Messages {

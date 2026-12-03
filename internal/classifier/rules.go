@@ -57,6 +57,16 @@ var stakesKeywords = []string{
 
 // Score devuelve complejidad 0-1.
 func Score(prompt string, hasCode, hasImage bool, historyTurns int) float64 {
+	return ScoreFull(prompt, hasCode, hasImage, false, historyTurns)
+}
+
+// ScoreFull suma la senal agentica (tool calls / tool results): el trafico
+// con herramientas es multi-paso por naturaleza (loops de Cursor, Cline,
+// Claude Code) y merece el mismo peso que la senal multimodal (+0.15): en el
+// borde haiku/balanced ("refactor con tests") sube un rung igual que [image].
+// Score delega con hasTools=false: sin herramientas el resultado es identico
+// (cero regresion).
+func ScoreFull(prompt string, hasCode, hasImage, hasTools bool, historyTurns int) float64 {
 	lower := strings.ToLower(prompt)
 	score := 0.2
 
@@ -69,6 +79,9 @@ func Score(prompt string, hasCode, hasImage bool, historyTurns int) float64 {
 		score += 0.15
 	}
 	if hasImage {
+		score += 0.15
+	}
+	if hasTools {
 		score += 0.15
 	}
 	if historyTurns > 5 {

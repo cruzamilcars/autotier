@@ -38,19 +38,36 @@ type Config struct {
 }
 
 type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
+	// HasTools es senal interna del router (agentic loop): viaja en el JSON
+	// para sobrevivir al reenvio /v1/messages -> flujo OpenAI.
+	HasTools bool `json:"has_tools,omitempty"`
 }
 
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	MaxTokens   int           `json:"max_tokens"`
-	Stream      bool          `json:"stream,omitempty"`
-	TestsFailed bool          `json:"tests_failed,omitempty"`
-	Agent       string        `json:"agent,omitempty"`
-	Pin         string        `json:"pin,omitempty"`
-	Deny        string        `json:"deny,omitempty"`
+	Model     string        `json:"model"`
+	Messages  []chatMessage `json:"messages"`
+	MaxTokens int           `json:"max_tokens"`
+	// max_completion_tokens es el estandar de los SDKs nuevos (max_tokens
+	// esta deprecado en OpenAI): si viene, manda sobre max_tokens para el
+	// presupuesto. Ignorarlo subestima el costo del request.
+	MaxCompletionTokens int    `json:"max_completion_tokens,omitempty"`
+	Stream              bool   `json:"stream,omitempty"`
+	TestsFailed         bool   `json:"tests_failed,omitempty"`
+	Agent               string `json:"agent,omitempty"`
+	Pin                 string `json:"pin,omitempty"`
+	Deny                string `json:"deny,omitempty"`
+	HasTools            bool   `json:"has_tools,omitempty"`
+	// Aceptados sin 400 aunque el flujo interno aun no los explote:
+	// anti-obsolescencia ante extensiones de la API (tools del agentic
+	// loop, tool_choice del harness, reasoning_effort, response_format).
+	Tools           json.RawMessage `json:"tools,omitempty"`
+	ToolChoice      json.RawMessage `json:"tool_choice,omitempty"`
+	ReasoningEffort json.RawMessage `json:"reasoning_effort,omitempty"`
+	ResponseFormat  json.RawMessage `json:"response_format,omitempty"`
 }
 
 type chatChoice struct {
@@ -191,8 +208,16 @@ func firstNonEmpty(vs ...string) string {
 }
 
 func lastUserText(ms []chatMessage) string {
+	// Salta mensajes vacios: en un agentic loop el ultimo "user" suele ser
+	// solo un tool_result (sin texto tras aplanar), y la tarea real esta en
+	// un user anterior. Sin loops el resultado es identico al anterior.
 	for i := len(ms) - 1; i >= 0; i-- {
-		if ms[i].Role == "user" {
+		if ms[i].Role == "user" && strings.TrimSpace(ms[i].Content) != "" {
+			return ms[i].Content
+		}
+	}
+	for i := len(ms) - 1; i >= 0; i-- {
+		if strings.TrimSpace(ms[i].Content) != "" {
 			return ms[i].Content
 		}
 	}
@@ -200,6 +225,29 @@ func lastUserText(ms []chatMessage) string {
 		return ms[len(ms)-1].Content
 	}
 	return ""
+}
+
+// nonEmptyArray dice si un campo JSON trae un array con elementos
+// (top-level "tools", "tool_calls", ...). null, vacio y [] no cuentan.
+func nonEmptyArray(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" || s == "[]" {
+		return false
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return false
+	}
+	return len(arr) > 0
+}
+
+// effectiveOutTokens respeta max_completion_tokens (estandar de los SDKs
+// nuevos) sobre el deprecado max_tokens para el presupuesto y el cascade.
+func effectiveOutTokens(req chatRequest) int {
+	if req.MaxCompletionTokens > 0 {
+		return req.MaxCompletionTokens
+	}
+	return req.MaxTokens
 }
 
 func cacheKey(model, agent, text string) string {
@@ -268,11 +316,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	hasImage := strings.Contains(strings.ToLower(signal), "[image]") ||
 		strings.Contains(strings.ToLower(signal), "screenshot")
-	complexity := classifier.Score(signal, false, hasImage, len(req.Messages))
-	domain := classifier.DetectDomain(signal)
+	// Senal agentica: tools top-level, tool_calls / role=tool en mensajes
+	// OpenAI, o bloques tool_use/tool_result en /v1/messages (ya aplanados
+	// a HasTools por flattenAnthropic). Suma +0.15 como [image].
+	hasTools := req.HasTools || nonEmptyArray(req.Tools)
+	if !hasTools {
+		for _, m := range req.Messages {
+			if m.HasTools {
+				hasTools = true
+				break
+			}
+		}
+	}
 
-	// Cache exacta: mismo modelo+senal ahorra quota free.
-	key := cacheKey(req.Model, "", signal)
+	// Cache exacta: mismo modelo+senal+senal agentica ahorra quota free.
+	// Las herramientas entran en la clave: el mismo prompt con y sin tools
+	// rutea distinto y no debe compartir cache.
+	cacheText := signal
+	if hasTools {
+		cacheText += "\x01tools"
+	}
+	key := cacheKey(req.Model, "", cacheText)
 	s.mu.Lock()
 	if hit, ok := s.cache[key]; ok {
 		s.mu.Unlock()
@@ -291,8 +355,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 
+	domain := classifier.DetectDomain(signal)
+	complexity := classifier.ScoreFull(signal, false, hasImage, hasTools, len(req.Messages))
+
 	estIn := estimateTokens(signal)
-	estOut := req.MaxTokens
+	estOut := effectiveOutTokens(req)
 	if estOut <= 0 {
 		estOut = 512
 	}
@@ -487,7 +554,9 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	// /v1/chat/completions (antes se caian en silencio y el router
 	// decidia por reglas aunque el cliente pidiera pin). Headers
 	// X-Autotier-Pin/Deny ya funcionaban por copia de r.Header.
-	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed})
+	// La senal agentica (HasTools/tools) tambien viaja: sin ella el loop
+	// con herramientas ruteaba como prompt simple tras el reenvio.
+	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed, HasTools: flat.HasTools, Tools: flat.Tools})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header
 	rec := &captureWriter{header: http.Header{}}

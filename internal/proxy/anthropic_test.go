@@ -113,4 +113,78 @@ func TestFlattenAnthropicImageAndSystem(t *testing.T) {
 	if err != nil || len(flat.Messages) != 1 || flat.Messages[0].Content != "hola" {
 		t.Fatalf("forma string cambio: %+v err=%v", flat, err)
 	}
+	if flat.HasTools {
+		t.Fatalf("forma string marco tools: %+v", flat)
+	}
+}
+
+// Paridad con OpenAI: tools top-level sube el tier igual que [image].
+func TestAnthropicToolsTopLevelShiftsTier(t *testing.T) {
+	plain := `{"model":"auto","max_tokens":64,"messages":[{"role":"user","content":"refactor con tests"}]}`
+	withTools := `{"model":"auto","max_tokens":64,"tools":[{"name":"bash","description":"run","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"refactor con tests"}]}`
+	s := testServer()
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(plain))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"autotier_tier":"haiku-tier"`) {
+		t.Fatalf("sin tools debio ser haiku: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(withTools))
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("tools top-level rompio: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"autotier_tier":"balanced-tier"`) {
+		t.Fatalf("tools no movio el tier: %s", rec.Body.String())
+	}
+}
+
+func TestAnthropicToolLoopKeepsTaskSignal(t *testing.T) {
+	// El loop real termina en un user que es SOLO tool_result (sin texto
+	// tras aplanar). La tarea original debe seguir mandando (+ flag tools):
+	// ni 400, ni haiku por senal vacia.
+	s := testServer()
+	body := `{"model":"auto","max_tokens":64,"messages":[` +
+		`{"role":"user","content":[{"type":"text","text":"refactor con tests"}]},` +
+		`{"role":"assistant","content":[{"type":"text","text":"voy a listar"},{"type":"tool_use","id":"t1","name":"bash","input":{"cmd":"ls"}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}` +
+		`]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("tool_result final rompio: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"autotier_tier":"balanced-tier"`) {
+		t.Fatalf("loop agentico no subio el tier: %s", rec.Body.String())
+	}
+}
+
+func TestParseAnthropicToolsSignals(t *testing.T) {
+	c := parseAnthropicContent([]byte(`[{"type":"text","text":"voy"},{"type":"tool_use","id":"t1","name":"bash"}]`))
+	if c.Text != "voy" || !c.HasTools {
+		t.Fatalf("tool_use sin senal: %+v", c)
+	}
+	c = parseAnthropicContent([]byte(`[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]`))
+	if !c.HasTools {
+		t.Fatalf("tool_result sin senal: %+v", c)
+	}
+	// Bloques futuros de agencia (mcp, ...) cuentan como tools sin romper.
+	c = parseAnthropicContent([]byte(`[{"type":"text","text":"sigue"},{"type":"mcp_tool_use_nuevo","x":1}]`))
+	if c.Text != "sigue" || !c.HasTools {
+		t.Fatalf("bloque mcp futuro sin senal: %+v", c)
+	}
+	c = parseAnthropicContent([]byte(`[{"type":"text","text":"hola"}]`))
+	if c.HasTools {
+		t.Fatalf("texto simple marco tools: %+v", c)
+	}
+	// Campos nuevos de la API se aceptan aunque aun no se exploten.
+	flat, err := flattenAnthropic([]byte(`{"model":"auto","max_tokens":64,"thinking":{"type":"enabled","budget_tokens":1000},"tool_choice":{"type":"auto"},"tools":[{"name":"bash"}],"messages":[{"role":"user","content":"hola"}]}`))
+	if err != nil {
+		t.Fatalf("campos nuevos rompieron: %v", err)
+	}
+	if !flat.HasTools {
+		t.Fatalf("tools top-level perdido: %+v", flat)
+	}
 }
