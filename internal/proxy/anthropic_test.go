@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -186,5 +187,138 @@ func TestParseAnthropicToolsSignals(t *testing.T) {
 	}
 	if !flat.HasTools {
 		t.Fatalf("tools top-level perdido: %+v", flat)
+	}
+}
+
+// Wire format de streaming Anthropic: con "stream": true el SDK de
+// Anthropic (Claude Code, Cline, SDK Python/TS) espera SSE con eventos
+// nombrados (message_start, content_block_delta, ...). Antes el flag se
+// perdia al aplanar y la respuesta era JSON plano: el parser del SDK se
+// quedaba sin eventos y colgaba.
+func TestAnthropicStreamEmitsWireFormat(t *testing.T) {
+	s := testServer()
+	body := `{"model":"auto","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"refactor con tests"}]}`
+
+	// Referencia: mismo prompt sin stream.
+	plain := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(strings.Replace(body, `"stream":true,`, "", 1)))
+	pRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(pRec, plain)
+	if pRec.Code != 200 {
+		t.Fatalf("referencia sin stream fallo: code=%d", pRec.Code)
+	}
+	var ref struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(pRec.Body.Bytes(), &ref); err != nil || len(ref.Content) == 0 {
+		t.Fatalf("referencia no parseo: %v %s", err, pRec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("stream rompio: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("content-type no SSE: %s", ct)
+	}
+	raw := rec.Body.String()
+	if strings.Contains(raw, "[DONE]") {
+		t.Fatalf("[DONE] es OpenAI, no Anthropic: %s", raw)
+	}
+	want := []string{"message_start", "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"}
+	var got []string
+	var text strings.Builder
+	var stopReason string
+	for _, block := range strings.Split(strings.TrimSpace(raw), "\n\n") {
+		var ev, data string
+		for _, line := range strings.Split(block, "\n") {
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				ev = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				data = strings.TrimPrefix(line, "data: ")
+			}
+		}
+		if ev == "" {
+			t.Fatalf("evento sin nombre (el SDK lo ignora): %q", block)
+		}
+		got = append(got, ev)
+		var payload struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+			ContentBlock struct {
+				Text string `json:"text"`
+			} `json:"content_block"`
+		}
+		_ = json.Unmarshal([]byte(data), &payload)
+		switch ev {
+		case "content_block_delta":
+			if payload.Delta.Type != "text_delta" {
+				t.Fatalf("delta inesperado: %s", data)
+			}
+			text.WriteString(payload.Delta.Text)
+		case "content_block_start":
+			if payload.ContentBlock.Text != "" {
+				t.Fatalf("bloque inicial no vacio: %s", data)
+			}
+		case "message_delta":
+			var md struct {
+				Delta struct {
+					StopReason any `json:"stop_reason"`
+				} `json:"delta"`
+			}
+			_ = json.Unmarshal([]byte(data), &md)
+			if s, ok := md.Delta.StopReason.(string); ok {
+				stopReason = s
+			}
+		}
+	}
+	if len(got) < len(want) {
+		t.Fatalf("secuencia de eventos corta: got=%v", got)
+	}
+	// Los deltas son N chunks; colapsarlos para validar la secuencia.
+	var seq []string
+	for _, ev := range got {
+		if len(seq) > 0 && seq[len(seq)-1] == "content_block_delta" && ev == "content_block_delta" {
+			continue
+		}
+		seq = append(seq, ev)
+	}
+	if len(seq) != len(want) {
+		t.Fatalf("secuencia de eventos: got=%v want=%v", seq, want)
+	}
+	for i := range want {
+		if seq[i] != want[i] {
+			t.Fatalf("orden de eventos: got=%v want=%v", seq, want)
+		}
+	}
+	if stopReason != "end_turn" {
+		t.Fatalf("stop_reason: %q", stopReason)
+	}
+	if text.String() != ref.Content[0].Text {
+		t.Fatalf("texto reensamblado difiere del no-stream:\nstream=%q\nplain=%q", text.String(), ref.Content[0].Text)
+	}
+}
+
+// Un error en streaming debe salir como event: error en la forma del SDK de
+// Anthropic; un http.Error plano rompe su parser.
+func TestAnthropicStreamErrorIsEventError(t *testing.T) {
+	s := testServer()
+	body := `{"model":"auto","max_tokens":64,"stream":true,"pin":"frontier-tier","deny":"frontier-tier","messages":[{"role":"user","content":"lista los archivos"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("pin en deny debio fallar cerrado, code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "event: error") || !strings.Contains(rec.Body.String(), `"type":"error"`) {
+		t.Fatalf("error sin forma Anthropic: %s", rec.Body.String())
 	}
 }

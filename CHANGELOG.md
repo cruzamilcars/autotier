@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (messages: streaming Anthropic nativo)
+
+- `/v1/messages` con `"stream": true` ahora responde en el wire format de
+  streaming de Anthropic (docs.anthropic.com/en/api/messages-streaming):
+  `message_start` -> `content_block_start` -> `content_block_delta`* ->
+  `content_block_stop` -> `message_delta` (stop_reason `end_turn`, usage) ->
+  `message_stop`, con linea `event:` por frame. Antes el flag se perdia al
+  aplanar al chatRequest interno y la respuesta era JSON plano: los SDK de
+  Anthropic (Claude Code, Cline, SDK Python/TS) esperan SSE y se quedaban
+  colgados o fallaban al parsear. Los errores en streaming salen como
+  `event: error` en la forma del SDK; sin stream el JSON no cambia.
+- Trade-off honesto: el upstream se sigue consumiendo completo antes de
+  emitir (la senal de routing se decide pre-request); el streaming es
+  wire-compatible, no reduce el TTFT todavia. Passthrough real requiere
+  refactor de `complete()`.
+
 ## Unreleased (proxy: senal agentica + max_completion_tokens)
 
 - El trafico con herramientas clasifica como agentico (+0.15 complejidad,
