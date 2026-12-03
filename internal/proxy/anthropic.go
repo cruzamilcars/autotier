@@ -3,6 +3,8 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -86,6 +88,7 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		Pin         string          `json:"pin,omitempty"`
 		Deny        string          `json:"deny,omitempty"`
 		TestsFailed bool            `json:"tests_failed,omitempty"`
+		Stream      bool            `json:"stream,omitempty"`
 		System      json.RawMessage `json:"system"`
 		// Aceptados sin 400 aunque el flujo interno aun no los explote:
 		// anti-obsolescencia ante la API real (tools del agentic loop,
@@ -104,7 +107,7 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 	out := chatRequest{
 		Model: in.Model, MaxTokens: in.MaxTokens,
 		Agent: in.Agent, Pin: in.Pin, Deny: in.Deny,
-		TestsFailed: in.TestsFailed,
+		TestsFailed: in.TestsFailed, Stream: in.Stream,
 	}
 	anyImage := false
 	anyTools := nonEmptyArray(in.Tools)
@@ -154,4 +157,79 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		}
 	}
 	return out, nil
+}
+
+// writeAnthropicSSE emite la respuesta de /v1/messages en el wire format de
+// streaming de Anthropic (docs.anthropic.com/en/api/messages-streaming):
+// message_start -> content_block_start -> content_block_delta* ->
+// content_block_stop -> message_delta -> message_stop.
+//
+// Antes, con "stream": true, el handler devolvia un JSON plano (el flag se
+// perdia al aplanar al chatRequest interno): los SDK de Anthropic —Claude
+// Code, Cline, SDK Python/TS— esperan SSE y se quedaban colgados o fallaban
+// al parsear. Emitir los eventos con nombre (linea "event:") es obligatorio:
+// sin ella el SDK no reconoce los frames.
+func writeAnthropicSSE(w http.ResponseWriter, model, text string, inTokens, outTokens int) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	emit := func(event string, v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+	emit("message_start", map[string]any{
+		"type": "message_start",
+		"message": map[string]any{
+			"id": "msg_autotier", "type": "message", "role": "assistant",
+			"model": model, "content": []any{},
+			"stop_reason": nil, "stop_sequence": nil,
+			"usage": map[string]int{"input_tokens": inTokens, "output_tokens": 0},
+		},
+	})
+	emit("content_block_start", map[string]any{
+		"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "text", "text": ""},
+	})
+	runes := []rune(text)
+	n := len(runes)
+	parts := 8
+	if n < parts {
+		parts = 1
+	}
+	for i := 0; i < parts; i++ {
+		chunk := string(runes[i*n/parts : (i+1)*n/parts])
+		if chunk == "" {
+			continue
+		}
+		emit("content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": chunk},
+		})
+	}
+	emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	emit("message_delta", map[string]any{
+		"type":  "message_delta",
+		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
+		"usage": map[string]int{"output_tokens": outTokens},
+	})
+	emit("message_stop", map[string]any{"type": "message_stop"})
+}
+
+// writeAnthropicSSEError responde un error en la forma que espera el SDK de
+// Anthropic en streaming (event: error); http.Error romperia su parser.
+func writeAnthropicSSEError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(status)
+	b, _ := json.Marshal(map[string]any{
+		"type":  "error",
+		"error": map[string]string{"type": "api_error", "message": msg},
+	})
+	fmt.Fprintf(w, "event: error\ndata: %s\n\n", b)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
 }

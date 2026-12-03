@@ -562,12 +562,26 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	rec := &captureWriter{header: http.Header{}}
 	s.handleChat(rec, r2)
 	if rec.status >= 400 {
-		http.Error(w, rec.body.String(), rec.status)
+		msg := strings.TrimSpace(rec.body.String())
+		if flat.Stream {
+			writeAnthropicSSEError(w, rec.status, msg)
+			return
+		}
+		http.Error(w, msg, rec.status)
 		return
 	}
 	var cr chatResponse
 	if err := json.Unmarshal(rec.body.Bytes(), &cr); err != nil || len(cr.Choices) == 0 {
+		if flat.Stream {
+			writeAnthropicSSEError(w, http.StatusBadGateway, "autotier error")
+			return
+		}
 		http.Error(w, "autotier error", http.StatusBadGateway)
+		return
+	}
+	text := cr.Choices[0].Message.Content
+	if flat.Stream {
+		writeAnthropicSSE(w, cr.Router.Model, text, cr.Usage.PromptTokens, cr.Usage.CompletionTokens)
 		return
 	}
 	out := map[string]any{
@@ -575,7 +589,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		"type": "message",
 		"role": "assistant",
 		"content": []map[string]string{
-			{"type": "text", "text": cr.Choices[0].Message.Content},
+			{"type": "text", "text": text},
 		},
 		"model":         cr.Router.Model,
 		"usage":         map[string]int{"input_tokens": cr.Usage.PromptTokens, "output_tokens": cr.Usage.CompletionTokens},

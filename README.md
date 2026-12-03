@@ -143,6 +143,17 @@ go run ./cmd/autotier proxy --upstream https://api.openrouter.ai/v1 --api-key $e
 # o env AUTOTIER_API_KEY / OPENAI_API_KEY
 ```
 
+## Streaming
+
+Ambos paths emiten SSE al pedir `"stream": true`:
+
+- `/v1/chat/completions` → chunks `chat.completion.chunk` + `[DONE]`
+  (formato OpenAI).
+- `/v1/messages` → eventos Anthropic nativos (`message_start`,
+  `content_block_delta`, `message_stop`, con línea `event:` por frame),
+  la forma que esperan los SDK de Anthropic (Claude Code, Cline, SDK
+  Python/TS). Los errores salen como `event: error`.
+
 ## Benchmarks al catálogo
 
 ```bash
