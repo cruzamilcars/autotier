@@ -176,6 +176,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/models", serveModels)
 	mux.HandleFunc("/v1/chat/completions", s.handleChat)
 	mux.HandleFunc("/v1/messages", s.handleAnthropic)
+	mux.HandleFunc("/v1/responses", s.handleResponses)
 	return mux
 }
 

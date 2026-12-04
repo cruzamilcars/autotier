@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased (responses: OpenAI Responses API /v1/responses)
+
+- Nuevo endpoint `POST /v1/responses` — el estándar 2026 de los harnesses
+  agénticos (Codex CLI migró de Chat Completions a Responses; los SDKs
+  nuevos lo usan por defecto). Antes caía en 404: ese tráfico no ruteaba.
+  - `input` string o array de items (`message` con role
+    user/assistant/system/developer; `function_call`/`function_call_output`/
+    `mcp_*` cuentan como señal agéntica sin contaminar la señal con salidas
+    de herramientas; items futuros como `reasoning` se ignoran sin 400).
+  - `instructions` alimenta dominio/complejidad como el system top-level;
+    `input_image` activa la sentinela `[image]` del clasificador;
+    `max_output_tokens` fija el presupuesto.
+  - `stream:true` emite el wire format de Responses SSE
+    (`response.created` → `response.output_text.delta*` → `response.completed`
+    con usage); errores en forma `{"error":{message,type}}` y
+    `response.failed` en stream. Trade-off igual que /v1/messages: el
+    upstream se consume completo antes de emitir (wire-compatible, TTFT
+    pendiente de passthrough).
+- Tests: input string con paridad de texto contra /v1/chat/completions,
+  instructions suben el tier, array con imagen+developer+reasoning,
+  loop function_call_output agénticamente balanceado, wire format SSE
+  reensamblable, error shape, flatten string vs array. E2E contra proxy
+  mock: 200 frontier-tier con instructions y secuencia SSE completa.
+
 ## Unreleased (messages: streaming Anthropic nativo)
 
 - `/v1/messages` con `"stream": true` ahora responde en el wire format de
