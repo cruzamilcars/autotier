@@ -145,7 +145,7 @@ go run ./cmd/autotier proxy --upstream https://api.openrouter.ai/v1 --api-key $e
 
 ## Streaming
 
-Ambos paths emiten SSE al pedir `"stream": true`:
+Los tres paths emiten SSE al pedir `"stream": true`:
 
 - `/v1/chat/completions` → chunks `chat.completion.chunk` + `[DONE]`
   (formato OpenAI).
@@ -153,6 +153,9 @@ Ambos paths emiten SSE al pedir `"stream": true`:
   `content_block_delta`, `message_stop`, con línea `event:` por frame),
   la forma que esperan los SDK de Anthropic (Claude Code, Cline, SDK
   Python/TS). Los errores salen como `event: error`.
+- `/v1/responses` → eventos de la OpenAI Responses API (`response.created`,
+  `response.output_text.delta`, `response.completed`), el estándar 2026 de
+  Codex CLI y los SDKs agénticos nuevos. Errores como `response.failed`.
 
 ## Benchmarks al catálogo
 
