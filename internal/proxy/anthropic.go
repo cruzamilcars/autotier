@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -232,4 +233,49 @@ func writeAnthropicSSEError(w http.ResponseWriter, status int, msg string) {
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// handleCountTokens sirve POST /v1/messages/count_tokens, el endpoint de la
+// API Anthropic que los SDK y Claude Code llaman antes de enviar contextos
+// largos; sin el, el workflow del SDK muere en 404. Reusa flattenAnthropic:
+// el estimado cuenta system + texto aplanado de mensajes + sentinela [image]
+// + definiciones de tools, igual que la senal con la que el router estima
+// costo internamente (paridad: el numero que ve el SDK es el mismo que manda
+// el presupuesto).
+func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAnthropicJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	flat, err := flattenAnthropic(b)
+	if err != nil {
+		writeAnthropicJSONError(w, http.StatusBadRequest, "bad json")
+		return
+	}
+	var sb strings.Builder
+	if sys := systemText(flat.Messages); sys != "" {
+		sb.WriteString(sys)
+		sb.WriteString("\n")
+	}
+	for _, m := range flat.Messages {
+		sb.WriteString(m.Content)
+		sb.WriteString("\n")
+	}
+	total := estimateTokens(sb.String())
+	if nonEmptyArray(flat.Tools) {
+		total += estimateTokens(string(flat.Tools))
+	}
+	writeJSON(w, map[string]int{"input_tokens": total})
+}
+
+// writeAnthropicJSONError responde errores en la forma {"type":"error",...}
+// que el SDK de Anthropic sabe parsear (un texto plano lo rompe).
+func writeAnthropicJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type":  "error",
+		"error": map[string]string{"type": "invalid_request_error", "message": msg},
+	})
 }
