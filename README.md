@@ -153,6 +153,9 @@ Los tres paths emiten SSE al pedir `"stream": true`:
   `content_block_delta`, `message_stop`, con línea `event:` por frame),
   la forma que esperan los SDK de Anthropic (Claude Code, Cline, SDK
   Python/TS). Los errores salen como `event: error`.
+- `POST /v1/messages/count_tokens` → estimado de tokens de entrada con el
+  mismo estimador interno (system + mensajes aplanados + imagen + tools):
+  el endpoint que los SDK de Anthropic llaman antes de contextos largos.
 - `/v1/responses` → eventos de la OpenAI Responses API (`response.created`,
   `response.output_text.delta`, `response.completed`), el estándar 2026 de
   Codex CLI y los SDKs agénticos nuevos. Errores como `response.failed`.

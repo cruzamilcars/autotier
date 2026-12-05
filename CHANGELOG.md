@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (messages: count_tokens)
+
+- `POST /v1/messages/count_tokens` — el endpoint de la API Anthropic que
+  los SDK y Claude Code llaman antes de enviar contextos largos; sin el,
+  el workflow del SDK muere en 404. Reusa `flattenAnthropic`: el estimado
+  cuenta system + texto aplanado de mensajes + sentinela `[image]` +
+  definiciones de tools, el mismo estimador con el que el router presupuesta
+  costo internamente (paridad: el número que ve el SDK es el que manda el
+  presupuesto). Errores en forma `{"type":"error",...}` que el SDK parsea.
+- Tests: shape y paridad con el estimador, system/imagen/tools suman,
+  bad json con forma Anthropic, GET → 405. E2E contra proxy mock: 200.
+
 ## Unreleased (responses: OpenAI Responses API /v1/responses)
 
 - Nuevo endpoint `POST /v1/responses` — el estándar 2026 de los harnesses
