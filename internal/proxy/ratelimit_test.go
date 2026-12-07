@@ -20,6 +20,10 @@ func TestRateLimitExhaustsAndRefills(t *testing.T) {
 	current := time.Now()
 	rl := newRateLimiter(3)
 	rl.nowFn = func() time.Time { return current }
+	// Alinear last con el reloj inyectado: si last quedara despues de
+	// current, el primer elapsed seria negativo y el bucket empezaria por
+	// debajo de 3 (flake determinista en CI).
+	rl.last = current
 	s := New(Config{Mock: true, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: 3})
 	s.rl = rl
 
