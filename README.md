@@ -155,6 +155,17 @@ Sin `--proxy-key` el gateway queda abierto — expón solo en `127.0.0.1`.
 Con la key seteada, todo `/v1/*` exige `Authorization: Bearer` (fail-closed,
 comparación constant-time); `/healthz` queda abierto para probes.
 
+## Rate limit
+
+```bash
+go run ./cmd/autotier proxy --rate-limit 120   # 120 req/min (token bucket)
+# env AUTOTIER_RATE_LIMIT. 0 = default 240; negativo = off
+```
+
+Token bucket global: frena el brute-force de la proxy key y el flood
+anónimo antes de que agoten cuota upstream. 429 con `Retry-After`;
+`/healthz` no pasa por el bucket.
+
 ## Streaming
 
 Los tres paths emiten SSE al pedir `"stream": true`:

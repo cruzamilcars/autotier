@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,6 +115,7 @@ func cmdProxy(args []string) int {
 	learnPath := fs.String("learn", "", "estado bandit JSON (aprende de outcomes)")
 	apiKey := fs.String("api-key", "", "Bearer upstream (o env AUTOTIER_API_KEY|OPENAI_API_KEY)")
 	proxyKey := fs.String("proxy-key", "", "auth del gateway (o env AUTOTIER_PROXY_KEY); vacio = abierto")
+	rateLimit := fs.Int("rate-limit", 0, "requests por minuto (token bucket global; 0 = 240; negativo = off)")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -133,11 +135,22 @@ func cmdProxy(args []string) int {
 		}
 		minTierNorm = norm
 	}
+	rateLimitPerMin := *rateLimit
+	if e := os.Getenv("AUTOTIER_RATE_LIMIT"); e != "" && *rateLimit == 0 {
+		if v, err := strconv.Atoi(e); err == nil {
+			rateLimitPerMin = v
+		}
+	}
+	if rateLimitPerMin < 0 {
+		fmt.Println("error: rate-limit negativo (usa 0 para el default 240, o un valor positivo)")
+		return 1
+	}
 	srv := proxy.New(proxy.Config{
 		UpstreamURL: *upstream, Mock: *mock || *upstream == "",
-		UpstreamAPIKey: apiKeyOrEnv(*apiKey),
-		ProxyKey:       proxyKeyOrEnv(*proxyKey),
-		LogPath:        *logPath, Mode: policy.Mode(*mode),
+		UpstreamAPIKey:  apiKeyOrEnv(*apiKey),
+		ProxyKey:        proxyKeyOrEnv(*proxyKey),
+		RateLimitPerMin: rateLimitPerMin,
+		LogPath:         *logPath, Mode: policy.Mode(*mode),
 		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,
 	})
@@ -148,9 +161,18 @@ func cmdProxy(args []string) int {
 	fmt.Println("  POST /v1/messages          (Anthropic: Claude Code, Cline, Windsurf)")
 	fmt.Println("  GET  /healthz")
 	if proxyKeyOrEnv(*proxyKey) != "" {
-		fmt.Println("  auth: ON (Bearer AUTOTIER_PROXY_KEY) — /v1/* exige Authorization")
+		fmt.Println("  auth: ON (Bearer AUTOTIER_PROXY_KEY) - /v1/* exige Authorization")
 	} else {
-		fmt.Println("  auth: OFF — expón solo en 127.0.0.1 o usa --proxy-key/AUTOTIER_PROXY_KEY")
+		fmt.Println("  auth: OFF - expón solo en 127.0.0.1 o usa --proxy-key/AUTOTIER_PROXY_KEY")
+	}
+	if rateLimitPerMin < 0 {
+		fmt.Println("  rate-limit: OFF")
+	} else {
+		shown := rateLimitPerMin
+		if shown == 0 {
+			shown = 240
+		}
+		fmt.Printf("  rate-limit: %d req/min (token bucket global; /healthz fuera)\n", shown)
 	}
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Println("error:", err)
