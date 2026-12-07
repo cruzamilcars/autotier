@@ -113,6 +113,7 @@ func cmdProxy(args []string) int {
 	agentsDir := fs.String("agents-dir", "agents", "registry de agentes nombrados")
 	learnPath := fs.String("learn", "", "estado bandit JSON (aprende de outcomes)")
 	apiKey := fs.String("api-key", "", "Bearer upstream (o env AUTOTIER_API_KEY|OPENAI_API_KEY)")
+	proxyKey := fs.String("proxy-key", "", "auth del gateway (o env AUTOTIER_PROXY_KEY); vacio = abierto")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -135,6 +136,7 @@ func cmdProxy(args []string) int {
 	srv := proxy.New(proxy.Config{
 		UpstreamURL: *upstream, Mock: *mock || *upstream == "",
 		UpstreamAPIKey: apiKeyOrEnv(*apiKey),
+		ProxyKey:       proxyKeyOrEnv(*proxyKey),
 		LogPath:        *logPath, Mode: policy.Mode(*mode),
 		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,
@@ -145,6 +147,11 @@ func cmdProxy(args []string) int {
 	fmt.Println("  POST /v1/chat/completions  (OpenAI: Codex, Cursor, Cline, Windsurf, Aider, Kimi)")
 	fmt.Println("  POST /v1/messages          (Anthropic: Claude Code, Cline, Windsurf)")
 	fmt.Println("  GET  /healthz")
+	if proxyKeyOrEnv(*proxyKey) != "" {
+		fmt.Println("  auth: ON (Bearer AUTOTIER_PROXY_KEY) — /v1/* exige Authorization")
+	} else {
+		fmt.Println("  auth: OFF — expón solo en 127.0.0.1 o usa --proxy-key/AUTOTIER_PROXY_KEY")
+	}
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Println("error:", err)
 		return 1
@@ -220,6 +227,13 @@ func apiKeyOrEnv(flag string) string {
 		return k
 	}
 	return os.Getenv("OPENAI_API_KEY")
+}
+
+func proxyKeyOrEnv(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	return os.Getenv("AUTOTIER_PROXY_KEY")
 }
 
 func cmdEval(args []string) int {

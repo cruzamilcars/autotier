@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased (security: auth propia del gateway)
+
+- `--proxy-key` / env `AUTOTIER_PROXY_KEY`: auth Bearer del gateway. Sin
+  auth, cualquiera que alcanzara el puerto (LAN, túnel, puerto expuesto por
+  error) gastaba la cuota upstream de pago y leía el catálogo — el hueco
+  #1 de seguridad del proxy. Seteada: fail-closed, todo `/v1/*` exige
+  `Authorization: Bearer <key>` con comparación constant-time
+  (`crypto/subtle`); `/healthz` queda abierto para liveness probes. Sin
+  configurar: abierto (compatibilidad total con dev en 127.0.0.1) y el
+  banner de arranque lo recuerda. Errores 401 en la forma `{"error":{...}}`
+  que los SDK parsean.
+- Tests: fail-closed (sin header/malformado/key equivocada), cubre los 5
+  paths `/v1/*`, healthz abierto, abierto cuando no se configura. E2E real:
+  401 sin key, 200 con key, healthz 200.
+
 ## Unreleased (messages: count_tokens)
 
 - `POST /v1/messages/count_tokens` — el endpoint de la API Anthropic que
