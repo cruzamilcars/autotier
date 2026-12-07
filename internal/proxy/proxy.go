@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -27,14 +28,19 @@ import (
 type Config struct {
 	UpstreamURL    string // ej http://localhost:11434/v1 ; vacio = mock
 	UpstreamAPIKey string // Bearer para upstreams con auth (o env AUTOTIER_API_KEY)
-	Mock           bool
-	LogPath        string
-	Mode           policy.Mode
-	MinTier        string
-	MaxCostUSD     float64
-	AgentsDir      string   // registry de agentes nombrados ("agents" por defecto)
-	LearnPath      string   // estado bandit JSON (vacio = solo reglas)
-	Deny           []string // veto global de tiers (fail closed)
+	// ProxyKey: auth propia del gateway (env AUTOTIER_PROXY_KEY o
+	// --proxy-key). Vacia = abierto (compat con dev en 127.0.0.1); seteada
+	// = fail-closed: todo /v1/* exige Authorization: Bearer <key> en
+	// comparacion constant-time. /healthz queda abierto para liveness.
+	ProxyKey   string
+	Mock       bool
+	LogPath    string
+	Mode       policy.Mode
+	MinTier    string
+	MaxCostUSD float64
+	AgentsDir  string   // registry de agentes nombrados ("agents" por defecto)
+	LearnPath  string   // estado bandit JSON (vacio = solo reglas)
+	Deny       []string // veto global de tiers (fail closed)
 }
 
 type chatMessage struct {
@@ -178,7 +184,41 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/messages", s.handleAnthropic)
 	mux.HandleFunc("/v1/messages/count_tokens", s.handleCountTokens)
 	mux.HandleFunc("/v1/responses", s.handleResponses)
-	return mux
+	guarded := http.Handler(mux)
+	if s.cfg.ProxyKey != "" {
+		guarded = s.requireProxyAuth(mux)
+	}
+	return guarded
+}
+
+// requireProxyAuth cierra el gateway: sin auth valida, cualquiera que
+// alcance el puerto (LAN, tunnel, puerto expuesto por error) gastaria la
+// cuota upstream de pago y leeria el catalogo. Comparacion constant-time
+// (crypto/subtle) para no abrir un oraculo de timing; /healthz se queda
+// abierto porque orquestadores/probes solo preguntan liveness.
+func (s *Server) requireProxyAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		const prefix = "Bearer "
+		got := r.Header.Get("Authorization")
+		if !strings.HasPrefix(got, prefix) ||
+			subtle.ConstantTimeCompare([]byte(got[len(prefix):]), []byte(s.cfg.ProxyKey)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="autotier"`)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{
+					"message": "missing or invalid proxy key (Authorization: Bearer <AUTOTIER_PROXY_KEY>)",
+					"type":    "authentication_error",
+				},
+			})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // serveModels lista virtual + ejemplos (algunos clientes validan el catalogo).

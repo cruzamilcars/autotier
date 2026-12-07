@@ -143,6 +143,18 @@ go run ./cmd/autotier proxy --upstream https://api.openrouter.ai/v1 --api-key $e
 # o env AUTOTIER_API_KEY / OPENAI_API_KEY
 ```
 
+## Seguridad
+
+```bash
+# Auth del gateway (recomendado si el puerto no es solo loopback):
+go run ./cmd/autotier proxy --proxy-key $env:AUTOTIER_PROXY_KEY
+# o env AUTOTIER_PROXY_KEY. Los clientes mandan: Authorization: Bearer <key>
+```
+
+Sin `--proxy-key` el gateway queda abierto — expón solo en `127.0.0.1`.
+Con la key seteada, todo `/v1/*` exige `Authorization: Bearer` (fail-closed,
+comparación constant-time); `/healthz` queda abierto para probes.
+
 ## Streaming
 
 Los tres paths emiten SSE al pedir `"stream": true`:
