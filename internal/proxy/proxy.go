@@ -32,15 +32,19 @@ type Config struct {
 	// --proxy-key). Vacia = abierto (compat con dev en 127.0.0.1); seteada
 	// = fail-closed: todo /v1/* exige Authorization: Bearer <key> en
 	// comparacion constant-time. /healthz queda abierto para liveness.
-	ProxyKey   string
-	Mock       bool
-	LogPath    string
-	Mode       policy.Mode
-	MinTier    string
-	MaxCostUSD float64
-	AgentsDir  string   // registry de agentes nombrados ("agents" por defecto)
-	LearnPath  string   // estado bandit JSON (vacio = solo reglas)
-	Deny       []string // veto global de tiers (fail closed)
+	ProxyKey string
+	// RateLimitPerMin: token bucket global contra brute-force de la key y
+	// flood anonimo (agotaria cuota upstream). 0 = default generoso (240);
+	// negativo = off (validado fail-fast en cmd). /healthz fuera.
+	RateLimitPerMin int
+	Mock            bool
+	LogPath         string
+	Mode            policy.Mode
+	MinTier         string
+	MaxCostUSD      float64
+	AgentsDir       string   // registry de agentes nombrados ("agents" por defecto)
+	LearnPath       string   // estado bandit JSON (vacio = solo reglas)
+	Deny            []string // veto global de tiers (fail closed)
 }
 
 type chatMessage struct {
@@ -117,6 +121,7 @@ type Server struct {
 	learn   *learn.State
 	learnMu sync.Mutex
 	rng     *rand.Rand
+	rl      *rateLimiter // nil = rate limit off (RateLimitPerMin < 0)
 }
 
 func New(cfg Config) *Server {
@@ -127,6 +132,13 @@ func New(cfg Config) *Server {
 		cfg.Mode = policy.ModeCost
 	}
 	s := &Server{cfg: cfg, cache: map[string]chatResponse{}, rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	if cfg.RateLimitPerMin >= 0 {
+		perMin := cfg.RateLimitPerMin
+		if perMin == 0 {
+			perMin = defaultRateLimitPerMin
+		}
+		s.rl = newRateLimiter(perMin)
+	}
 	if cfg.LearnPath != "" {
 		if st, err := learn.Load(cfg.LearnPath); err == nil {
 			s.learn = st
@@ -186,7 +198,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/responses", s.handleResponses)
 	guarded := http.Handler(mux)
 	if s.cfg.ProxyKey != "" {
-		guarded = s.requireProxyAuth(mux)
+		guarded = s.requireProxyAuth(guarded)
+	}
+	if s.rl != nil {
+		guarded = s.rateLimitMiddleware(guarded, s.rl)
 	}
 	return guarded
 }

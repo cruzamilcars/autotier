@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (security: rate limit del gateway)
+
+- `--rate-limit` / env `AUTOTIER_RATE_LIMIT`: token bucket global (stdlib
+  puro) contra brute-force de la proxy key y flood anónimo — ambos agotan
+  cuota upstream de pago. Default generoso 240 req/min (0); negativo = off;
+  inválido → fail-fast al arrancar. 429 con `Retry-After` y cuerpo
+  `{"error":{type:rate_limit_error}}` que los SDK respetan; `/healthz`
+  queda fuera del bucket. Reloj inyectable para tests deterministas.
+- Tests: burst agota → 429, recarga por tiempo → 200, healthz abierto,
+  off = 500 requests seguidos OK, composición con auth (401 sin key, 200
+  con key dentro del bucket). E2E real `--rate-limit 3`:
+  `200,200,200,429,429` y healthz 200.
+
 ## Unreleased (security: auth propia del gateway)
 
 - `--proxy-key` / env `AUTOTIER_PROXY_KEY`: auth Bearer del gateway. Sin
