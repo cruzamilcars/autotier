@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (security: techo del cache de routing)
+
+- El cache de routing crecía sin límite: cada señal única (patrón agéntico:
+  prompts casi siempre únicos) añadía una entrada para siempre — agotamiento
+  de memoria sin gastar cuota (CWE-770, el mismo hueco que se cerró en el
+  rate limiter de huntdeck). Ahora cada entrada lleva timestamp y al superar
+  el techo se desaloja el ~25% más viejo. `--cache-max` /
+  `AUTOTIER_CACHE_MAX`: 0 = default 4096; negativo = sin techo (opt-in
+  explícito documentado como riesgo). Se aplica en ambos paths (chat y
+  agentes).
+- Tests: 50 prompts únicos con techo 8 → tamaño acotado; cache hit intacto
+  con el nuevo formato de entrada; negativo = sin techo conserva todo.
+
 ## Unreleased (security: rate limit del gateway)
 
 - `--rate-limit` / env `AUTOTIER_RATE_LIMIT`: token bucket global (stdlib
