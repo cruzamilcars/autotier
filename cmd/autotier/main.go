@@ -116,6 +116,7 @@ func cmdProxy(args []string) int {
 	apiKey := fs.String("api-key", "", "Bearer upstream (o env AUTOTIER_API_KEY|OPENAI_API_KEY)")
 	proxyKey := fs.String("proxy-key", "", "auth del gateway (o env AUTOTIER_PROXY_KEY); vacio = abierto")
 	rateLimit := fs.Int("rate-limit", 0, "requests por minuto (token bucket global; 0 = 240; negativo = off)")
+	cacheMax := fs.Int("cache-max", 0, "techo del cache de routing (0 = 4096 entradas; negativo = sin techo)")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -150,6 +151,7 @@ func cmdProxy(args []string) int {
 		UpstreamAPIKey:  apiKeyOrEnv(*apiKey),
 		ProxyKey:        proxyKeyOrEnv(*proxyKey),
 		RateLimitPerMin: rateLimitPerMin,
+		CacheMaxEntries: *cacheMax,
 		LogPath:         *logPath, Mode: policy.Mode(*mode),
 		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,

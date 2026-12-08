@@ -166,6 +166,16 @@ Token bucket global: frena el brute-force de la proxy key y el flood
 anónimo antes de que agoten cuota upstream. 429 con `Retry-After`;
 `/healthz` no pasa por el bucket.
 
+## Cache de routing
+
+El cache exacta (misma señal → misma decisión) viene con techo de memoria:
+default 4096 entradas, desalojo del ~25% más viejo al superarlo.
+
+```bash
+go run ./cmd/autotier proxy --cache-max 8192   # techo en entradas
+# env AUTOTIER_CACHE_MAX. 0 = default 4096; negativo = sin techo (evitar)
+```
+
 ## Streaming
 
 Los tres paths emiten SSE al pedir `"stream": true`:

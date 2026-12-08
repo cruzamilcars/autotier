@@ -37,6 +37,10 @@ type Config struct {
 	// flood anonimo (agotaria cuota upstream). 0 = default generoso (240);
 	// negativo = off (validado fail-fast en cmd). /healthz fuera.
 	RateLimitPerMin int
+	// CacheMaxEntries: techo del cache de routing (0 = default 4096;
+	// negativo = sin techo, opt-in explicito documentado como riesgo de
+	// memoria). Al superarlo se desalojan las entradas mas viejas.
+	CacheMaxEntries int
 	Mock            bool
 	LogPath         string
 	Mode            policy.Mode
@@ -116,7 +120,7 @@ type chatResponse struct {
 // Server expone gateway OpenAI-compatible + health.
 type Server struct {
 	cfg     Config
-	cache   map[string]chatResponse
+	cache   map[string]cacheEntry
 	mu      sync.Mutex
 	learn   *learn.State
 	learnMu sync.Mutex
@@ -124,14 +128,78 @@ type Server struct {
 	rl      *rateLimiter // nil = rate limit off (RateLimitPerMin < 0)
 }
 
+// cacheEntry: el cache de routing se guarda con timestamp para poder
+// desalojar las entradas mas viejas cuando alcanza el techo. Sin techo,
+// prompts unicos infinitos (patron agentico) crecian el map sin limites:
+// agotamiento de memoria sin gastar cuota (CWE-770, el mismo hueco que se
+// cerro en el rate limiter de huntdeck).
+type cacheEntry struct {
+	resp chatResponse
+	at   time.Time
+}
+
+const defaultCacheMaxEntries = 4096
+
+// cacheMaxEntries: techo vigente del cache de routing.
+func (s *Server) cacheMaxEntries() int {
+	if s.cfg.CacheMaxEntries < 0 {
+		return -1
+	}
+	if s.cfg.CacheMaxEntries == 0 {
+		return defaultCacheMaxEntries
+	}
+	return s.cfg.CacheMaxEntries
+}
+
+// evictOldestCacheEntries: desaloja el ~25% mas viejo cuando el cache
+// alcanza el techo (amortizado; llama con s.mu tomado).
+func (s *Server) evictOldestCacheEntries() {
+	cap := s.cacheMaxEntries()
+	if cap <= 0 || len(s.cache) <= cap {
+		return
+	}
+	target := cap / 4
+	if target < 1 {
+		target = 1
+	}
+	type entry struct {
+		key string
+		at  time.Time
+	}
+	all := make([]entry, 0, len(s.cache))
+	for k, v := range s.cache {
+		all = append(all, entry{key: k, at: v.at})
+	}
+	// Partial sort por antiguedad: basta con traer los `target` mas viejos.
+	for i := 0; i < target && i < len(all); i++ {
+		minIdx := i
+		for j := i + 1; j < len(all); j++ {
+			if all[j].at.Before(all[i].at) {
+				minIdx = j
+			}
+		}
+		all[i], all[minIdx] = all[minIdx], all[i]
+		for _, e := range all[i : i+1] {
+			delete(s.cache, e.key)
+		}
+	}
+}
+
 func New(cfg Config) *Server {
 	if cfg.LogPath == "" {
 		cfg.LogPath = "autotier.log.jsonl"
 	}
+	// Techo del cache: 0 = default (4096); negativo = sin techo (opt-in
+	// explicito, documentado como riesgo de memoria).
+	if cfg.CacheMaxEntries < 0 {
+		cfg.CacheMaxEntries = -1
+	} else if cfg.CacheMaxEntries == 0 {
+		cfg.CacheMaxEntries = defaultCacheMaxEntries
+	}
 	if cfg.Mode == "" {
 		cfg.Mode = policy.ModeCost
 	}
-	s := &Server{cfg: cfg, cache: map[string]chatResponse{}, rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	s := &Server{cfg: cfg, cache: map[string]cacheEntry{}, rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
 	if cfg.RateLimitPerMin >= 0 {
 		perMin := cfg.RateLimitPerMin
 		if perMin == 0 {
@@ -396,18 +464,19 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	key := cacheKey(req.Model, "", cacheText)
 	s.mu.Lock()
 	if hit, ok := s.cache[key]; ok {
+		hitResp := hit.resp
 		s.mu.Unlock()
 		_ = store.Append(s.cfg.LogPath, store.Record{
-			Tier: hit.Router.Tier, Provider: hit.Router.Provider, Model: hit.Router.Model,
-			Domain: hit.Router.Domain, Mode: hit.Router.Mode,
-			InTokens: hit.Usage.PromptTokens, OutTokens: hit.Usage.CompletionTokens,
+			Tier: hitResp.Router.Tier, Provider: hitResp.Router.Provider, Model: hitResp.Router.Model,
+			Domain: hitResp.Router.Domain, Mode: hitResp.Router.Mode,
+			InTokens: hitResp.Usage.PromptTokens, OutTokens: hitResp.Usage.CompletionTokens,
 			LatencyMs: 0, QualityPass: true, Cached: true, Decider: "cache",
 		})
 		if req.Stream {
-			writeSSE(w, hit.Choices[0].Message.Content, hit.ID)
+			writeSSE(w, hitResp.Choices[0].Message.Content, hitResp.ID)
 			return
 		}
-		writeJSON(w, hit)
+		writeJSON(w, hitResp)
 		return
 	}
 	s.mu.Unlock()
@@ -520,7 +589,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	s.cache[key] = resp
+	s.cache[key] = cacheEntry{resp: resp, at: time.Now()}
+	if len(s.cache) > s.cacheMaxEntries() {
+		s.evictOldestCacheEntries()
+	}
 	s.mu.Unlock()
 	if req.Stream {
 		writeSSE(w, text, resp.ID)

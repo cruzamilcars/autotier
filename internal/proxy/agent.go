@@ -355,7 +355,10 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 	out.Router.Decider = res.Decider
 
 	s.mu.Lock()
-	s.cache[cacheKey(req.Model, res.Agent, prompt)] = out
+	s.cache[cacheKey(req.Model, res.Agent, prompt)] = cacheEntry{resp: out, at: time.Now()}
+	if len(s.cache) > s.cacheMaxEntries() {
+		s.evictOldestCacheEntries()
+	}
 	s.mu.Unlock()
 	if req.Stream {
 		writeSSE(w, res.Text, out.ID)
