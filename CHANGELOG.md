@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (anti-obsolescencia: Go 1.23 -> 1.26)
+
+- `go.mod` y CI de 1.23 a 1.26. Go soporta solo las dos líneas recientes:
+  1.23 lleva EOL desde el 12-ago-2025 y ha perdido 48 CVEs publicados
+  después (endoflife.date, 09-dic-2026) — un router de LLM no puede
+  compilar sobre una línea sin parches de seguridad. Soportadas hoy:
+  1.26 y 1.27 (el toolchain local 1.27 compila el lenguaje 1.26 sin
+  cambios de código). Próxima revisión: cuando 1.26 salga de soporte
+  (~feb-2027 con la llegada de 1.28).
+
 ## Unreleased (security: techo del cache de routing)
 
 - El cache de routing crecía sin límite: cada señal única (patrón agéntico:

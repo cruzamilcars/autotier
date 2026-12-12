@@ -70,7 +70,7 @@ func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed
 		cands := provider.DefaultCandidates(finalTier)
 		prov = provider.Pick(cands)
 		if prov == nil {
-			return "", finalTier, nil, escalations, fmt.Errorf("no healthy provider for tier " + finalTier)
+			return "", finalTier, nil, escalations, fmt.Errorf("no healthy provider for tier %s", finalTier)
 		}
 		text, err = s.complete(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail)
 		if err != nil {
