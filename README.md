@@ -1,7 +1,7 @@
 # autotier
 
 [![CI](https://github.com/cruzamilcars/autotier/actions/workflows/ci.yml/badge.svg)](https://github.com/cruzamilcars/autotier/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/go-1.23+-blue.svg)](https://go.dev)
+[![Go](https://img.shields.io/badge/go-1.26+-blue.svg)](https://go.dev)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **80% de ahorro en tareas triviales de agentes de código, sin perder calidad.**
