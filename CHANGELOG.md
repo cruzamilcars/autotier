@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (security: rotacion del log JSONL)
+
+- `--log-max-mb` / env `AUTOTIER_LOG_MAX_MB`: techo del log JSONL con
+  rotación a `<log>.1` (a lo sumo 2 × techo en disco). Default 50 MB;
+  negativo = sin rotación (opt-in explícito documentado como riesgo).
+  Los routers corren meses: un JSONL de-append-para-siempre agota el disco
+  (misma familia CWE-770 que el cache y el rate limiter). Se aplica en los
+  tres puntos de escritura (chat, agentes, cache-hit).
+- Tests: rotación al superar el techo (backup legible + activo acotado) y
+  off conservando todos los records.
+
 ## Unreleased (anti-obsolescencia: Go 1.23 -> 1.26)
 
 - `go.mod` y CI de 1.23 a 1.26. Go soporta solo las dos líneas recientes:
