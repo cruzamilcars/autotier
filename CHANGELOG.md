@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (disponibilidad: apagado elegante)
+
+- Ctrl+C / SIGTERM ya no corta respuestas a medio servir: deja de aceptar
+  conexiones nuevas y drena las requests en vuelo (SSE incluido) hasta
+  30 s antes de salir. Antes, un reinicio desperdiciaba requests de pago
+  y los harnesses veían conexiones rotas. `proxy.WaitForShutdown` con
+  canal de stop inyectable (tests multiplataforma sin señales).
+- Test: señal con handler dormido → Shutdown espera y la request completa
+  dentro del drain; off = comportamiento previo.
+
 ## Unreleased (observabilidad: headers X-Autotier-*)
 
 - Headers `X-Autotier-*` en cada respuesta de los 4 paths (JSON y SSE):

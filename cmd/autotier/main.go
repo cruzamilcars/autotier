@@ -178,10 +178,15 @@ func cmdProxy(args []string) int {
 		}
 		fmt.Printf("  rate-limit: %d req/min (token bucket global; /healthz fuera)\n", shown)
 	}
-	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fmt.Println("error:", err)
-		return 1
-	}
+	go func() {
+		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Println("error:", err)
+			os.Exit(1)
+		}
+	}()
+	// Apagado elegante: drena requests en vuelo (SSE incluido) hasta 30 s.
+	proxy.WaitForShutdown(httpSrv, 30*time.Second, nil)
+	fmt.Println("  apagado elegante: requests en vuelo drenadas")
 	return 0
 }
 

@@ -185,6 +185,11 @@ go run ./cmd/autotier proxy --log-max-mb 25   # techo del JSONL en MB
 
 Al superar el techo rota a `<log>.1` (máximo 2 × techo en disco).
 
+## Apagado elegante
+
+Ctrl+C / SIGTERM: deja de aceptar conexiones nuevas y drena las requests
+en vuelo (SSE incluido) hasta 30 s antes de salir.
+
 ## Métricas
 
 ```bash
