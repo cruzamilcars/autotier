@@ -41,14 +41,18 @@ type Config struct {
 	// negativo = sin techo, opt-in explicito documentado como riesgo de
 	// memoria). Al superarlo se desalojan las entradas mas viejas.
 	CacheMaxEntries int
-	Mock            bool
-	LogPath         string
-	Mode            policy.Mode
-	MinTier         string
-	MaxCostUSD      float64
-	AgentsDir       string   // registry de agentes nombrados ("agents" por defecto)
-	LearnPath       string   // estado bandit JSON (vacio = solo reglas)
-	Deny            []string // veto global de tiers (fail closed)
+	// LogMaxBytes: techo del log JSONL con rotacion a <path>.1 (0 = default
+	// 50 MB; negativo = sin rotacion, opt-in explicito documentado como
+	// riesgo de disco). Routers de larga ejecucion sin rotacion agotan disco.
+	LogMaxBytes int64
+	Mock        bool
+	LogPath     string
+	Mode        policy.Mode
+	MinTier     string
+	MaxCostUSD  float64
+	AgentsDir   string   // registry de agentes nombrados ("agents" por defecto)
+	LearnPath   string   // estado bandit JSON (vacio = solo reglas)
+	Deny        []string // veto global de tiers (fail closed)
 }
 
 type chatMessage struct {
@@ -149,6 +153,17 @@ func (s *Server) cacheMaxEntries() int {
 		return defaultCacheMaxEntries
 	}
 	return s.cfg.CacheMaxEntries
+}
+
+// logMaxBytes: techo vigente del log JSONL (negativo = sin rotacion).
+func (s *Server) logMaxBytes() int64 {
+	if s.cfg.LogMaxBytes < 0 {
+		return -1
+	}
+	if s.cfg.LogMaxBytes == 0 {
+		return store.DefaultLogMaxBytes
+	}
+	return s.cfg.LogMaxBytes
 }
 
 // evictOldestCacheEntries: desaloja el ~25% mas viejo cuando el cache
@@ -466,12 +481,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if hit, ok := s.cache[key]; ok {
 		hitResp := hit.resp
 		s.mu.Unlock()
-		_ = store.Append(s.cfg.LogPath, store.Record{
+		_ = store.AppendWithLimit(s.cfg.LogPath, store.Record{
 			Tier: hitResp.Router.Tier, Provider: hitResp.Router.Provider, Model: hitResp.Router.Model,
 			Domain: hitResp.Router.Domain, Mode: hitResp.Router.Mode,
 			InTokens: hitResp.Usage.PromptTokens, OutTokens: hitResp.Usage.CompletionTokens,
 			LatencyMs: 0, QualityPass: true, Cached: true, Decider: "cache",
-		})
+		}, s.logMaxBytes())
 		if req.Stream {
 			writeSSE(w, hitResp.Choices[0].Message.Content, hitResp.ID)
 			return
@@ -574,7 +589,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pass := gate.Check(text, req.TestsFailed).Pass
-	_ = store.Append(s.cfg.LogPath, store.Record{
+	_ = store.AppendWithLimit(s.cfg.LogPath, store.Record{
 		Tier: tier, Provider: resp.Router.Provider, Model: resp.Router.Model,
 		Domain: domain, Mode: string(dec.Mode),
 		InTokens: inT, OutTokens: outT, CostUSD: cost,
@@ -582,7 +597,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Escalations: escalations,
 		QualityPass: pass,
 		Decider:     decider,
-	})
+	}, s.logMaxBytes())
 	// Lo pineado por el usuario no entrena al bandit.
 	if decider != "pin" {
 		s.observeLearn(dec.Tier, tier, domain, escalations, pass)

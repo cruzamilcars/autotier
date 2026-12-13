@@ -117,6 +117,7 @@ func cmdProxy(args []string) int {
 	proxyKey := fs.String("proxy-key", "", "auth del gateway (o env AUTOTIER_PROXY_KEY); vacio = abierto")
 	rateLimit := fs.Int("rate-limit", 0, "requests por minuto (token bucket global; 0 = 240; negativo = off)")
 	cacheMax := fs.Int("cache-max", 0, "techo del cache de routing (0 = 4096 entradas; negativo = sin techo)")
+	logMaxMB := fs.Int64("log-max-mb", 0, "techo del log JSONL en MB con rotacion a .1 (0 = 50 MB; negativo = sin rotacion)")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -152,6 +153,7 @@ func cmdProxy(args []string) int {
 		ProxyKey:        proxyKeyOrEnv(*proxyKey),
 		RateLimitPerMin: rateLimitPerMin,
 		CacheMaxEntries: *cacheMax,
+		LogMaxBytes:     logMaxMBOrEnv(*logMaxMB) * 1024 * 1024,
 		LogPath:         *logPath, Mode: policy.Mode(*mode),
 		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,
@@ -258,6 +260,20 @@ func proxyKeyOrEnv(flag string) string {
 		return flag
 	}
 	return os.Getenv("AUTOTIER_PROXY_KEY")
+}
+
+// logMaxMBOrEnv: 0 con env seteado toma el env; negativo pasa tal cual
+// (sin rotacion, opt-in explicito).
+func logMaxMBOrEnv(flag int64) int64 {
+	if flag != 0 {
+		return flag
+	}
+	if e := os.Getenv("AUTOTIER_LOG_MAX_MB"); e != "" {
+		if v, err := strconv.ParseInt(e, 10, 64); err == nil {
+			return v
+		}
+	}
+	return 0
 }
 
 func cmdEval(args []string) int {

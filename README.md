@@ -176,6 +176,15 @@ go run ./cmd/autotier proxy --cache-max 8192   # techo en entradas
 # env AUTOTIER_CACHE_MAX. 0 = default 4096; negativo = sin techo (evitar)
 ```
 
+## Rotación de log
+
+```bash
+go run ./cmd/autotier proxy --log-max-mb 25   # techo del JSONL en MB
+# env AUTOTIER_LOG_MAX_MB. 0 = default 50 MB; negativo = sin rotación (evitar)
+```
+
+Al superar el techo rota a `<log>.1` (máximo 2 × techo en disco).
+
 ## Streaming
 
 Los tres paths emiten SSE al pedir `"stream": true`:

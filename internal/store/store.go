@@ -44,7 +44,33 @@ type Summary struct {
 	P95LatencyMs   float64
 }
 
+// DefaultLogMaxBytes: techo por defecto del log JSONL (50 MB). Los routers
+// corren meses: sin rotacion, un JSONL de-append-para-siempre agota el
+// disco (la misma familia CWE-770 que el cache y el rate limiter).
+const DefaultLogMaxBytes int64 = 50 << 20
+
+// RotateLogIfFull rota `path` a `path.1` cuando supera `maxBytes`, dejando
+// a lo sumo 2 x maxBytes en disco (el activo + 1 backup). `maxBytes <= 0`
+// desactiva la rotacion (opt-in explicito). Llama antes de cada append.
+func RotateLogIfFull(path string, maxBytes int64) {
+	if maxBytes <= 0 {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() < maxBytes {
+		return
+	}
+	_ = os.Remove(path + ".1")
+	_ = os.Rename(path, path+".1")
+}
+
 func Append(path string, r Record) error {
+	return AppendWithLimit(path, r, DefaultLogMaxBytes)
+}
+
+// AppendWithLimit agrega un registro aplicando rotacion por tamano.
+func AppendWithLimit(path string, r Record, maxBytes int64) error {
+	RotateLogIfFull(path, maxBytes)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return err

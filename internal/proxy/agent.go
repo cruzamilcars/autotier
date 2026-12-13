@@ -263,14 +263,14 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	}
 	qpass := gate.Check(text, o.TestsFailed).Pass
 
-	_ = store.Append(s.cfg.LogPath, store.Record{
+	_ = store.AppendWithLimit(s.cfg.LogPath, store.Record{
 		Tier: finalTier, Provider: prov.Provider, Model: prov.Model,
 		Domain: domain, Mode: string(mode),
 		InTokens: estIn, OutTokens: outT, CostUSD: cost,
 		LatencyMs:   float64(latency.Milliseconds()),
 		Escalations: esc, QualityPass: qpass,
 		Agent: a.Name, Parent: o.Parent, Decider: decider,
-	})
+	}, s.logMaxBytes())
 	// Lo pineado por el usuario no entrena al bandit (no fue decision del router).
 	if decider != "pin" {
 		s.observeLearn(dec.Tier, finalTier, domain, esc, qpass)
