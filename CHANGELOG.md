@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (disponibilidad: /readyz)
+
+- `GET /readyz`: readiness para orquestadores, distinta de liveness. Con
+  mock o sin upstream: siempre ready (`upstream: "mock"`). Con upstream
+  configurado: chequeo real de `/models` con timeout de 2 s — si no
+  responde o responde 5xx, 503 `not_ready` para que el balanceador saque
+  el pod en vez de mandar tráfico que fallará. Incluye entradas de cache
+  cuando está ready. Exenta de auth y rate limit (los probes no llevan
+  secretos).
+- Tests: mock ready, upstream caído → 503 `not_ready`, exención de auth y
+  bucket con probe repetido.
+
 ## Unreleased (observabilidad: /metrics Prometheus)
 
 - `GET /metrics` en formato de exposición Prometheus: requests totales

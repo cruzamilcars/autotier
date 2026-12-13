@@ -195,6 +195,12 @@ curl http://127.0.0.1:4000/metrics   # formato Prometheus (con Bearer si hay pro
 `autotier_escalations_total`, `autotier_quality_pass_total` /
 `autotier_quality_fail_total`. Listo para Prometheus/VictoriaMetrics/Grafana.
 
+## Readiness
+
+`GET /readyz` — readiness (no liveness): con upstream configurado hace un
+chequeo real (timeout 2 s) y responde `503 not_ready` si el upstream está
+caído, para que el orquestador saque el pod del balanceo. Exenta de auth.
+
 ## Streaming
 
 Los tres paths emiten SSE al pedir `"stream": true`:

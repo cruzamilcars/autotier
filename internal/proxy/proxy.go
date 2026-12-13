@@ -281,6 +281,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/messages/count_tokens", s.handleCountTokens)
 	mux.HandleFunc("/v1/responses", s.handleResponses)
 	mux.HandleFunc("/metrics", s.handleMetrics)
+	mux.HandleFunc("/readyz", s.handleReadyz)
 	guarded := http.Handler(mux)
 	if s.cfg.ProxyKey != "" {
 		guarded = s.requireProxyAuth(guarded)
@@ -298,7 +299,7 @@ func (s *Server) Handler() http.Handler {
 // abierto porque orquestadores/probes solo preguntan liveness.
 func (s *Server) requireProxyAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			next.ServeHTTP(w, r)
 			return
 		}
