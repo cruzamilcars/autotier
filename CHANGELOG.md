@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (observabilidad: /metrics Prometheus)
+
+- `GET /metrics` en formato de exposición Prometheus: requests totales
+  (incluye cache hits), cache hits, escaladas de cascade, y pase/fallo del
+  gate de calidad. Contadores en memoria con atomics (convención
+  Prometheus: reinician con el proceso), el camino caliente no toca el
+  mutex del cache. Autenticada como `/v1/*` (expone tier/costo) y
+  rate-limited como el resto. Sin dependencias.
+- Tests: formato y valores tras 2 requests (1 cache hit), estado cero con
+  series presentes, 401 detrás de auth sin key y 200 con key.
+
 ## Unreleased (security: rotacion del log JSONL)
 
 - `--log-max-mb` / env `AUTOTIER_LOG_MAX_MB`: techo del log JSONL con

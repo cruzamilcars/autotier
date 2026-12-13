@@ -185,6 +185,16 @@ go run ./cmd/autotier proxy --log-max-mb 25   # techo del JSONL en MB
 
 Al superar el techo rota a `<log>.1` (máximo 2 × techo en disco).
 
+## Métricas
+
+```bash
+curl http://127.0.0.1:4000/metrics   # formato Prometheus (con Bearer si hay proxy-key)
+```
+
+`autotier_requests_total`, `autotier_cache_hits_total`,
+`autotier_escalations_total`, `autotier_quality_pass_total` /
+`autotier_quality_fail_total`. Listo para Prometheus/VictoriaMetrics/Grafana.
+
 ## Streaming
 
 Los tres paths emiten SSE al pedir `"stream": true`:

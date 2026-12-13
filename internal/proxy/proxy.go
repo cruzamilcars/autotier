@@ -130,6 +130,7 @@ type Server struct {
 	learnMu sync.Mutex
 	rng     *rand.Rand
 	rl      *rateLimiter // nil = rate limit off (RateLimitPerMin < 0)
+	metrics gatewayMetrics
 }
 
 // cacheEntry: el cache de routing se guarda con timestamp para poder
@@ -279,6 +280,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/messages", s.handleAnthropic)
 	mux.HandleFunc("/v1/messages/count_tokens", s.handleCountTokens)
 	mux.HandleFunc("/v1/responses", s.handleResponses)
+	mux.HandleFunc("/metrics", s.handleMetrics)
 	guarded := http.Handler(mux)
 	if s.cfg.ProxyKey != "" {
 		guarded = s.requireProxyAuth(guarded)
@@ -487,6 +489,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			InTokens: hitResp.Usage.PromptTokens, OutTokens: hitResp.Usage.CompletionTokens,
 			LatencyMs: 0, QualityPass: true, Cached: true, Decider: "cache",
 		}, s.logMaxBytes())
+		s.metrics.requests.Add(1)
+		s.metrics.cacheHits.Add(1)
+		s.metrics.qualityPass.Add(1)
 		if req.Stream {
 			writeSSE(w, hitResp.Choices[0].Message.Content, hitResp.ID)
 			return
@@ -598,6 +603,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		QualityPass: pass,
 		Decider:     decider,
 	}, s.logMaxBytes())
+	s.metrics.requests.Add(1)
+	if escalations > 0 {
+		s.metrics.escalations.Add(uint64(escalations))
+	}
+	if pass {
+		s.metrics.qualityPass.Add(1)
+	} else {
+		s.metrics.qualityFail.Add(1)
+	}
 	// Lo pineado por el usuario no entrena al bandit.
 	if decider != "pin" {
 		s.observeLearn(dec.Tier, tier, domain, escalations, pass)

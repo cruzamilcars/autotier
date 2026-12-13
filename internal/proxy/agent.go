@@ -271,6 +271,15 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 		Escalations: esc, QualityPass: qpass,
 		Agent: a.Name, Parent: o.Parent, Decider: decider,
 	}, s.logMaxBytes())
+	s.metrics.requests.Add(1)
+	if esc > 0 {
+		s.metrics.escalations.Add(uint64(esc))
+	}
+	if qpass {
+		s.metrics.qualityPass.Add(1)
+	} else {
+		s.metrics.qualityFail.Add(1)
+	}
 	// Lo pineado por el usuario no entrena al bandit (no fue decision del router).
 	if decider != "pin" {
 		s.observeLearn(dec.Tier, finalTier, domain, esc, qpass)
