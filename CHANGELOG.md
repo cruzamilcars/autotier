@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (observabilidad: headers X-Autotier-*)
+
+- Headers `X-Autotier-*` en cada respuesta de los 4 paths (JSON y SSE):
+  `X-Autotier-Tier`, `X-Autotier-Model`, `X-Autotier-Decider`,
+  `X-Autotier-Cost-USD`, `X-Autotier-Savings-Pct`, `X-Autotier-Escalations`
+  (solo cuando hubo) y `X-Autotier-Cached: true` en cache hits. El harness
+  ve la decisión sin abrir logs ni parsear cuerpos. Se setean ANTES del
+  primer byte (incluido el primer frame SSE).
+- Tests: JSON con cache-hit marcado a la segunda pasada, y los 4 paths
+  (JSON/SSE/Anthropic/Responses) llevando tier.
+
 ## Unreleased (disponibilidad: /readyz)
 
 - `GET /readyz`: readiness para orquestadores, distinta de liveness. Con

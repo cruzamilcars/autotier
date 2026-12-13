@@ -223,6 +223,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeResponsesError(w, http.StatusBadGateway, "autotier error", "api_error")
 		return
 	}
+	// Replicar los headers de decision del sub-response al cliente real.
+	setAutotierHeaders(w, cr, false)
 	if flat.Stream {
 		writeResponsesSSE(w, cr)
 		return

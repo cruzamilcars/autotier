@@ -195,6 +195,13 @@ curl http://127.0.0.1:4000/metrics   # formato Prometheus (con Bearer si hay pro
 `autotier_escalations_total`, `autotier_quality_pass_total` /
 `autotier_quality_fail_total`. Listo para Prometheus/VictoriaMetrics/Grafana.
 
+## Headers de decisión
+
+Cada respuesta lleva `X-Autotier-Tier`, `X-Autotier-Model`,
+`X-Autotier-Decider`, `X-Autotier-Cost-USD`, `X-Autotier-Savings-Pct`,
+`X-Autotier-Escalations` (si hubo) y `X-Autotier-Cached: true` en cache
+hits — los 4 paths, JSON y SSE.
+
 ## Readiness
 
 `GET /readyz` — readiness (no liveness): con upstream configurado hace un

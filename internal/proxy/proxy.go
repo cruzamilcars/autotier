@@ -493,6 +493,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.metrics.requests.Add(1)
 		s.metrics.cacheHits.Add(1)
 		s.metrics.qualityPass.Add(1)
+		setAutotierHeaders(w, hitResp, true)
 		if req.Stream {
 			writeSSE(w, hitResp.Choices[0].Message.Content, hitResp.ID)
 			return
@@ -617,6 +618,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if decider != "pin" {
 		s.observeLearn(dec.Tier, tier, domain, escalations, pass)
 	}
+	setAutotierHeaders(w, resp, false)
 
 	s.mu.Lock()
 	s.cache[key] = cacheEntry{resp: resp, at: time.Now()}
@@ -738,6 +740,9 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "autotier error", http.StatusBadGateway)
 		return
 	}
+	// El sub-request corrio contra captureWriter: los headers X-Autotier-*
+	// de esa respuesta no llegan al cliente - replicarlos en la real.
+	setAutotierHeaders(w, cr, false)
 	text := cr.Choices[0].Message.Content
 	if flat.Stream {
 		writeAnthropicSSE(w, cr.Router.Model, text, cr.Usage.PromptTokens, cr.Usage.CompletionTokens)
