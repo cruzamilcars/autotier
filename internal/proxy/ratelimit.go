@@ -61,7 +61,7 @@ func (r *rateLimiter) allow() bool {
 // parsean los SDK. /healthz abierto (los probes no gastan cuota).
 func (s *Server) rateLimitMiddleware(next http.Handler, rl *rateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			next.ServeHTTP(w, r)
 			return
 		}
