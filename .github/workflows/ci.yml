@@ -22,6 +22,11 @@ jobs:
   vulncheck:
     name: Vulnerabilidades (govulncheck)
     runs-on: ubuntu-latest
+    env:
+      # govulncheck debe compilar y ejecutar con la MISMA toolchain que el
+      # modulo (go.mod toolchain go1.27.5); si no, el analizador (1.26) no
+      # puede parsear la stdlib 1.27.
+      GOTOOLCHAIN: go1.27.5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
