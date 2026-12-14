@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (velocidad: timeout por tier)
+
+- Timeouts de upstream por tier: `--timeout-haiku 30` /
+  `--timeout-balanced 60` / `--timeout-frontier 180` (segundos, defaults).
+  Antes eran 120 s fijos para todo: un haiku colgado ataba el handler dos
+  minutos y un frontier generando largo no tenía margen. Sin entrada en el
+  mapa → 120 s (comportamiento previo). El cascade escala al siguiente
+  rung cuando el timeout dispara.
+- Tests: upstream de 400 ms con haiku a 50 ms → error rápido (<300 ms);
+  balanced a 5 s → completa; tier sin entrada → default.
+
 ## Unreleased (disponibilidad: apagado elegante)
 
 - Ctrl+C / SIGTERM ya no corta respuestas a medio servir: deja de aceptar

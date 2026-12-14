@@ -118,6 +118,9 @@ func cmdProxy(args []string) int {
 	rateLimit := fs.Int("rate-limit", 0, "requests por minuto (token bucket global; 0 = 240; negativo = off)")
 	cacheMax := fs.Int("cache-max", 0, "techo del cache de routing (0 = 4096 entradas; negativo = sin techo)")
 	logMaxMB := fs.Int64("log-max-mb", 0, "techo del log JSONL en MB con rotacion a .1 (0 = 50 MB; negativo = sin rotacion)")
+	timeoutHaiku := fs.Int("timeout-haiku", 30, "timeout de upstream para haiku-tier (segundos)")
+	timeoutBalanced := fs.Int("timeout-balanced", 60, "timeout de upstream para balanced-tier (segundos)")
+	timeoutFrontier := fs.Int("timeout-frontier", 180, "timeout de upstream para frontier-tier (segundos)")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -153,8 +156,13 @@ func cmdProxy(args []string) int {
 		ProxyKey:        proxyKeyOrEnv(*proxyKey),
 		RateLimitPerMin: rateLimitPerMin,
 		CacheMaxEntries: *cacheMax,
-		LogMaxBytes:     logMaxMBOrEnv(*logMaxMB) * 1024 * 1024,
-		LogPath:         *logPath, Mode: policy.Mode(*mode),
+		UpstreamTimeouts: map[string]time.Duration{
+			"haiku-tier":    time.Duration(*timeoutHaiku) * time.Second,
+			"balanced-tier": time.Duration(*timeoutBalanced) * time.Second,
+			"frontier-tier": time.Duration(*timeoutFrontier) * time.Second,
+		},
+		LogMaxBytes: logMaxMBOrEnv(*logMaxMB) * 1024 * 1024,
+		LogPath:     *logPath, Mode: policy.Mode(*mode),
 		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,
 	})
