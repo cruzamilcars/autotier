@@ -41,6 +41,11 @@ type Config struct {
 	// negativo = sin techo, opt-in explicito documentado como riesgo de
 	// memoria). Al superarlo se desalojan las entradas mas viejas.
 	CacheMaxEntries int
+	// UpstreamTimeouts: timeout de upstream por tier. Un haiku responde en
+	// segundos - esperarle 120 s es atarse a un upstream colgado; un
+	// frontier generando largo necesita margen real. Falta en el mapa ->
+	// default 120 s.
+	UpstreamTimeouts map[string]time.Duration
 	// LogMaxBytes: techo del log JSONL con rotacion a <path>.1 (0 = default
 	// 50 MB; negativo = sin rotacion, opt-in explicito documentado como
 	// riesgo de disco). Routers de larga ejecucion sin rotacion agotan disco.
@@ -645,7 +650,13 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 		"messages":   []map[string]string{{"role": "user", "content": prompt}},
 	}
 	b, _ := json.Marshal(payload)
-	client := &http.Client{Timeout: 120 * time.Second}
+	// Timeout por tier: un haiku colgado no debe atar el handler 120 s y un
+	// frontier largo necesita margen. Sin entrada en el mapa: 120 s.
+	timeout, ok := s.cfg.UpstreamTimeouts[tier]
+	if !ok || timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	client := &http.Client{Timeout: timeout}
 	upReq, err := http.NewRequest(http.MethodPost, upstream, bytes.NewReader(b))
 	if err != nil {
 		return "", err
