@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (compatibilidad: /v1/models?tier=)
+
+- `GET /v1/models?tier=<alias|id>` filtra el catálogo a un solo tier (el ID
+  del tier + sus modelos ejemplo). Sin filtro: comportamiento previo
+  (`auto` + ejemplos de los tres tiers). Tier inválido → 400
+  `invalid_request_error` (un typo nunca degrada en silencio a "todos").
+  Aliases aceptados: `haiku`, `sonnet`/`balanced`, `opus`/`frontier` y los
+  IDs completos, vía `policy.NormalizeTier` (la misma validación del resto
+  del gateway).
+- Tests: sin filtro conserva `auto` y los 9 ejemplos; `?tier=haiku` y
+  `?tier=frontier-tier` sin contaminación cruzada; `?tier=banana` → 400.
+
 ## Unreleased (velocidad: timeout por tier)
 
 - Timeouts de upstream por tier: `--timeout-haiku 30` /

@@ -328,10 +328,37 @@ func (s *Server) requireProxyAuth(next http.Handler) http.Handler {
 }
 
 // serveModels lista virtual + ejemplos (algunos clientes validan el catalogo).
-func serveModels(w http.ResponseWriter, _ *http.Request) {
-	ids := []string{"auto"}
-	for _, m := range catalog.Default() {
-		ids = append(ids, m.Examples...)
+func serveModels(w http.ResponseWriter, r *http.Request) {
+	// ?tier=<alias|id>: filtra el catalogo a un solo tier (los clientes
+	// 2026 que pinnean costo consultan el catalogo por tier en vez de
+	// descargar todo y filtrar). Sin ?tier: comportamiento previo
+	// ("auto" + ejemplos de todos). Tier invalido -> 400, como el resto
+	// del gateway: un typo nunca se ignora en silencio.
+	var ids []string
+	if raw := r.URL.Query().Get("tier"); raw != "" {
+		norm, ok := policy.NormalizeTier(raw)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]string{
+					"message": "tier desconocido (usa haiku|balanced|frontier o sus IDs)",
+					"type":    "invalid_request_error",
+				},
+			})
+			return
+		}
+		for _, m := range catalog.Default() {
+			if m.ID == norm {
+				ids = append(ids, norm)
+				ids = append(ids, m.Examples...)
+			}
+		}
+	} else {
+		ids = append(ids, "auto")
+		for _, m := range catalog.Default() {
+			ids = append(ids, m.Examples...)
+		}
 	}
 	type item struct {
 		ID     string `json:"id"`

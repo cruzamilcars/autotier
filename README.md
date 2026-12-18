@@ -202,6 +202,9 @@ curl http://127.0.0.1:4000/metrics   # formato Prometheus (con Bearer si hay pro
 
 ## Headers de decisión
 
+`GET /v1/models?tier=haiku|balanced|frontier` filtra el catálogo por tier.
+Sin filtro devuelve `auto` + todos los ejemplos.
+
 Cada respuesta lleva `X-Autotier-Tier`, `X-Autotier-Model`,
 `X-Autotier-Decider`, `X-Autotier-Cost-USD`, `X-Autotier-Savings-Pct`,
 `X-Autotier-Escalations` (si hubo) y `X-Autotier-Cached: true` en cache
