@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (disponibilidad: quiet log)
+
+- `--quiet` / env `AUTOTIER_QUIET=1`: ninguna escritura a disco por
+  request (despliegues embebidos, contenedores efimeros sin volumen, o
+  cuando el log ya se cobra en otro sitio). Centralizado en
+  `Server.appendRecord` (los 3 puntos: chat, agentes, cache-hit); el
+  learn Thompson sigue operando en memoria y `/metrics` cuenta igual.
+- Tests: Quiet → el archivo de log no existe tras 3 requests ruteados;
+  sin Quiet → el log se escribe (paridad).
+
 ## Unreleased (compatibilidad: /v1/models?tier=)
 
 - `GET /v1/models?tier=<alias|id>` filtra el catálogo a un solo tier (el ID

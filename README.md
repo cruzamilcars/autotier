@@ -184,6 +184,7 @@ go run ./cmd/autotier proxy --log-max-mb 25   # techo del JSONL en MB
 ```
 
 Al superar el techo rota a `<log>.1` (máximo 2 × techo en disco).
+Con `--quiet` (o `AUTOTIER_QUIET=1`) no hay escritura a disco por request.
 
 ## Apagado elegante
 
