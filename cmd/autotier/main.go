@@ -122,8 +122,118 @@ func cmdProxy(args []string) int {
 	timeoutHaiku := fs.Int("timeout-haiku", 30, "timeout de upstream para haiku-tier (segundos)")
 	timeoutBalanced := fs.Int("timeout-balanced", 60, "timeout de upstream para balanced-tier (segundos)")
 	timeoutFrontier := fs.Int("timeout-frontier", 180, "timeout de upstream para frontier-tier (segundos)")
+	configPath := fs.String("config", "", "archivo de config (default: autotier.yaml si existe en el cwd)")
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+	// Config file: precedencia flag > env > file > default. Claves del
+	// archivo solo aplican a flags NO seteados en la CLI; los secretos
+	// (api-key/proxy-key) ceden ademas ante el env.
+	cfgPath := *configPath
+	if cfgPath == "" {
+		if _, err := os.Stat("autotier.yaml"); err == nil {
+			cfgPath = "autotier.yaml"
+		}
+	}
+	if cfgPath != "" {
+		cfgMap, err := loadConfigFile(cfgPath)
+		if err != nil {
+			fmt.Println("error:", err)
+			return 1
+		}
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		var cfgErr error
+		putStr := func(name, key string, dst *string) {
+			if cfgErr != nil || setFlags[name] {
+				return
+			}
+			if v, ok := cfgMap[key]; ok {
+				*dst = v
+			}
+		}
+		putInt := func(name, key string, dst *int) {
+			if cfgErr != nil || setFlags[name] {
+				return
+			}
+			if v, ok := cfgMap[key]; ok {
+				n, err := strconv.Atoi(v)
+				if err != nil {
+					cfgErr = fmt.Errorf("config %s: %s no es entero", key, v)
+					return
+				}
+				*dst = n
+			}
+		}
+		putInt64 := func(name, key string, dst *int64) {
+			if cfgErr != nil || setFlags[name] {
+				return
+			}
+			if v, ok := cfgMap[key]; ok {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil {
+					cfgErr = fmt.Errorf("config %s: %s no es entero", key, v)
+					return
+				}
+				*dst = n
+			}
+		}
+		putFloat := func(name, key string, dst *float64) {
+			if cfgErr != nil || setFlags[name] {
+				return
+			}
+			if v, ok := cfgMap[key]; ok {
+				n, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					cfgErr = fmt.Errorf("config %s: %s no es numero", key, v)
+					return
+				}
+				*dst = n
+			}
+		}
+		putBool := func(name, key string, dst *bool) {
+			if cfgErr != nil || setFlags[name] {
+				return
+			}
+			if v, ok := cfgMap[key]; ok {
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "1", "true", "yes", "on":
+					*dst = true
+				case "0", "false", "no", "off":
+					*dst = false
+				default:
+					cfgErr = fmt.Errorf("config %s: %s no es booleano", key, v)
+				}
+			}
+		}
+		putInt("port", "port", port)
+		putStr("upstream", "upstream", upstream)
+		putBool("mock", "mock", mock)
+		putStr("log", "log", logPath)
+		putStr("mode", "mode", mode)
+		putStr("min-tier", "min-tier", minTier)
+		putFloat("max-cost", "max-cost", maxCost)
+		putStr("deny", "deny", denyS)
+		putStr("agents-dir", "agents-dir", agentsDir)
+		putStr("learn", "learn", learnPath)
+		if os.Getenv("AUTOTIER_API_KEY") == "" && os.Getenv("OPENAI_API_KEY") == "" {
+			putStr("api-key", "api-key", apiKey)
+		}
+		if os.Getenv("AUTOTIER_PROXY_KEY") == "" {
+			putStr("proxy-key", "proxy-key", proxyKey)
+		}
+		putInt("rate-limit", "rate-limit", rateLimit)
+		putInt("cache-max", "cache-max", cacheMax)
+		putInt64("log-max-mb", "log-max-mb", logMaxMB)
+		putBool("quiet", "quiet", quiet)
+		putInt("timeout-haiku", "timeout-haiku", timeoutHaiku)
+		putInt("timeout-balanced", "timeout-balanced", timeoutBalanced)
+		putInt("timeout-frontier", "timeout-frontier", timeoutFrontier)
+		if cfgErr != nil {
+			fmt.Println("error:", cfgErr)
+			return 1
+		}
+		fmt.Printf("  config: %s\n", cfgPath)
 	}
 	deny, err := policy.ParseDeny(*denyS)
 	if err != nil {

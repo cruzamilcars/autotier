@@ -1,0 +1,16 @@
+# autotier.yaml - copia a autotier.yaml y ajusta. Precedencia: flag > env > archivo > default.
+port: 4000
+mode: cost
+log: autotier.log.jsonl
+# upstream: https://api.openrouter.ai/v1
+# api-key: ""          # mejor por env AUTOTIER_API_KEY (nunca commitees secretos)
+# proxy-key: ""        # mejor por env AUTOTIER_PROXY_KEY
+rate-limit: 240
+cache-max: 4096
+log-max-mb: 50
+# quiet: true
+timeout-haiku: 30
+timeout-balanced: 60
+timeout-frontier: 180
+# min-tier: balanced
+# deny: frontier-tier

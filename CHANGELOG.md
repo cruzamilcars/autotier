@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (integracion: config file)
+
+- `--config <path>` / `autotier.yaml` en el cwd: archivo plano
+  `clave: valor` (subconjunto YAML de una linea por clave, stdlib puro,
+  sin dependencias nuevas). Precedencia: flag > env > archivo > default;
+  los secretos (`api-key`, `proxy-key`) ceden ante el env. Claves
+  desconocidas o líneas sin `:` son error al arrancar (fail-loud, como
+  deny/min-tier): un typo nunca se ignora en silencio. Incluye
+  `autotier.yaml.example`.
+- Tests: parser (comillas, comentarios trailing, comentarios de linea
+  completa), clave desconocida y linea sin `:` fallan. E2E real: config
+  con port+quiet levanta en ese puerto y no escribe log.
+
 ## Unreleased (velocidad: streaming passthrough)
 
 - `stream:true` en `/v1/chat/completions` con upstream real ahora hace
