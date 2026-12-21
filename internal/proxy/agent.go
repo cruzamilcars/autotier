@@ -59,6 +59,17 @@ type AgentResult struct {
 // execute corre el cascade barato-primero para un prompt ya resuelto.
 // Extraido del handler para reusarlo en llamadas de agentes.
 func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string) (text, finalTier string, prov *provider.Candidate, escalations int, err error) {
+	return s.executeStream(tier, prompt, estOut, forceFail, testsFailed, deny, nil, nil)
+}
+
+// executeStream es execute con streaming real: onDelta recibe cada chunk
+// del upstream A MEDIDA que llega (TTFT en vivo, no bufferizado). Reglas
+// de seguridad del cascade en vivo: una vez emitido el primer delta NO se
+// reintenta (el cliente ya vio texto parcial; un segundo intento duplicaria
+// la salida) - el texto parcial se acepta como respuesta. onStart avisa
+// metadata (tier/modelo/escaladas) justo antes del primer delta, momento
+// en que los headers HTTP todavia pueden setearse.
+func (s *Server) executeStream(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string, onStart func(tier, model string, escalations int), onDelta func(string)) (text, finalTier string, prov *provider.Candidate, escalations int, err error) {
 	outTokens := estOut
 	// Respetar el max_tokens del cliente (harnesses como OpenCode piden 32k);
 	// techo alto solo contra valores absurdos. El gasto se controla con maxCostUSD.
@@ -66,13 +77,31 @@ func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed
 		outTokens = 65536
 	}
 	finalTier = tier
+	emitted := false
 	for attempt := 0; attempt <= 2; attempt++ {
 		cands := provider.DefaultCandidates(finalTier)
 		prov = provider.Pick(cands)
 		if prov == nil {
 			return "", finalTier, nil, escalations, fmt.Errorf("no healthy provider for tier %s", finalTier)
 		}
-		text, err = s.complete(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail)
+		if onDelta != nil {
+			wrapped := func(chunk string) {
+				if !emitted {
+					emitted = true
+					if onStart != nil {
+						onStart(finalTier, prov.Model, escalations)
+					}
+				}
+				onDelta(chunk)
+			}
+			text, err = s.completeStream(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail, wrapped)
+		} else {
+			text, err = s.complete(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail)
+		}
+		if err != nil && emitted && text != "" {
+			// Parcial ya emitido al cliente: se acepta, no se reintenta.
+			break
+		}
 		if err != nil {
 			// Circuit-breaker minimal: si falla el upstream, probar siguiente rung.
 			// El cascade nunca entra a un tier vetado: ahi termina (best effort).
@@ -83,7 +112,7 @@ func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed
 			}
 			return "", finalTier, prov, escalations, err
 		}
-		if g := gate.Check(text, testsFailed); !g.Pass {
+		if g := gate.Check(text, testsFailed); !g.Pass && !emitted {
 			if next, ok := escalateAllowed(finalTier, deny); ok && attempt < 2 {
 				finalTier = next
 				escalations++

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -592,7 +593,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	text, tier, prov, escalations, err := s.execute(tier, prompt, estOut, forceFail, req.TestsFailed, deny)
+	// Streaming passthrough: con stream:true los deltas del upstream salen
+	// en vivo (TTFT real). onStart fija los headers de decision justo antes
+	// del primer byte (Tier/Model/Decider conocidos ahi).
+	streamStarted := false
+	var onStart func(string, string, int)
+	var onDelta func(string)
+	if req.Stream {
+		onStart = func(startTier, model string, esc int) {
+			w.Header().Set("X-Autotier-Tier", startTier)
+			w.Header().Set("X-Autotier-Model", model)
+			w.Header().Set("X-Autotier-Decider", decider)
+			if esc > 0 {
+				w.Header().Set("X-Autotier-Escalations", fmt.Sprintf("%d", esc))
+			}
+			streamStarted = true
+		}
+		onDelta = func(chunk string) {
+			writeSSEChunk(w, chunk, "chatcmpl-autotier")
+		}
+	}
+	text, tier, prov, escalations, err := s.executeStream(tier, prompt, estOut, forceFail, req.TestsFailed, deny, onStart, onDelta)
 	if err != nil {
 		if strings.Contains(err.Error(), "no healthy provider") {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -671,10 +692,95 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if req.Stream {
+		if streamStarted {
+			// Passthrough ya emitio los deltas en vivo: solo cierre.
+			writeSSEFinish(w, resp.ID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+			return
+		}
 		writeSSE(w, text, resp.ID)
 		return
 	}
 	writeJSON(w, resp)
+}
+
+// upstreamTimeout: timeout por tier (default 120 s sin entrada).
+func (s *Server) upstreamTimeout(tier string) time.Duration {
+	if timeout, ok := s.cfg.UpstreamTimeouts[tier]; ok && timeout > 0 {
+		return timeout
+	}
+	return 120 * time.Second
+}
+
+// completeStream llama al upstream pidiendo stream:true y emite cada delta
+// a onDelta A MEDIDA que llega (TTFT real). Devuelve el texto completo
+// acumulado (para cache/gate/log). Mock: emite el texto de una vez.
+func (s *Server) completeStream(tier, model, prompt string, outTokens int, forcePoor bool, onDelta func(string)) (string, error) {
+	if s.cfg.Mock || s.cfg.UpstreamURL == "" {
+		text := mockComplete(tier, prompt, forcePoor)
+		if onDelta != nil && text != "" {
+			onDelta(text)
+		}
+		return text, nil
+	}
+	upstream := strings.TrimRight(s.cfg.UpstreamURL, "/") + "/chat/completions"
+	payload := map[string]any{
+		"model":      model,
+		"max_tokens": outTokens,
+		"stream":     true,
+		"messages":   []map[string]string{{"role": "user", "content": prompt}},
+	}
+	b, _ := json.Marshal(payload)
+	client := &http.Client{Timeout: s.upstreamTimeout(tier)}
+	upReq, err := http.NewRequest(http.MethodPost, upstream, bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if s.cfg.UpstreamAPIKey != "" {
+		upReq.Header.Set("Authorization", "Bearer "+s.cfg.UpstreamAPIKey)
+	}
+	resp, err := client.Do(upReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		return "", fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
+	}
+	var acc strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil || len(chunk.Choices) == 0 {
+			continue
+		}
+		if c := chunk.Choices[0].Delta.Content; c != "" {
+			acc.WriteString(c)
+			if onDelta != nil {
+				onDelta(c)
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return acc.String(), err
+	}
+	return acc.String(), nil
 }
 
 // complete llama al upstream o al mock determinista.
@@ -689,13 +795,7 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 		"messages":   []map[string]string{{"role": "user", "content": prompt}},
 	}
 	b, _ := json.Marshal(payload)
-	// Timeout por tier: un haiku colgado no debe atar el handler 120 s y un
-	// frontier largo necesita margen. Sin entrada en el mapa: 120 s.
-	timeout, ok := s.cfg.UpstreamTimeouts[tier]
-	if !ok || timeout <= 0 {
-		timeout = 120 * time.Second
-	}
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{Timeout: s.upstreamTimeout(tier)}
 	upReq, err := http.NewRequest(http.MethodPost, upstream, bytes.NewReader(b))
 	if err != nil {
 		return "", err
@@ -830,6 +930,49 @@ func (c *captureWriter) WriteHeader(s int) { c.status = s }
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeSSEChunk emite UN delta en vivo (passthrough): setea headers SSE
+// (idempotente; tras el primer Write ya no surten efecto) y flushea.
+func writeSSEChunk(w http.ResponseWriter, chunk, id string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	b, _ := json.Marshal(map[string]any{
+		"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(),
+		"choices": []map[string]any{
+			{"index": 0, "delta": map[string]string{"content": chunk}},
+		},
+	})
+	fmt.Fprintf(w, "data: %s\n\n", b)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// writeSSEFinish cierra un stream passthrough: chunk final con
+// finish_reason:stop + usage, luego [DONE] (sin esto algunos SDK repiten
+// la llamada en loop).
+func writeSSEFinish(w http.ResponseWriter, id string, promptTokens, completionTokens int) {
+	emit := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+	emit(map[string]any{
+		"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(),
+		"choices": []map[string]any{
+			{"index": 0, "delta": map[string]string{}, "finish_reason": "stop"},
+		},
+		"usage": map[string]int{
+			"prompt_tokens":     promptTokens,
+			"completion_tokens": completionTokens,
+			"total_tokens":      promptTokens + completionTokens,
+		},
+	})
+	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
 // writeSSE emite la respuesta en Server-Sent Events (clientes como OpenCode
