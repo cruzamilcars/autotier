@@ -222,7 +222,8 @@ caído, para que el orquestador saque el pod del balanceo. Exenta de auth.
 Los tres paths emiten SSE al pedir `"stream": true`:
 
 - `/v1/chat/completions` → chunks `chat.completion.chunk` + `[DONE]`
-  (formato OpenAI).
+  (formato OpenAI). Con upstream real es **passthrough**: los deltas
+  salen en vivo (TTFT real); agentes y mock siguen la ruta bufferizada.
 - `/v1/messages` → eventos Anthropic nativos (`message_start`,
   `content_block_delta`, `message_stop`, con línea `event:` por frame),
   la forma que esperan los SDK de Anthropic (Claude Code, Cline, SDK

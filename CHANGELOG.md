@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (velocidad: streaming passthrough)
+
+- `stream:true` en `/v1/chat/completions` con upstream real ahora hace
+  passthrough: los deltas del upstream salen al cliente a medida que
+  llegan (TTFT en vivo) en vez de consumirse completos y trocearse. El
+  texto acumulado sigue alimentando cache, gate de calidad y log; los
+  headers de decisión se fijan justo antes del primer delta.
+- Seguridad del cascade en vivo: una vez emitido el primer delta NO se
+  reintenta (el cliente ya vio texto parcial) — el gate tampoco escala
+  tras emitir. Errores antes del primer delta sí escalan como siempre.
+- Alcance documentado: el passthrough aplica al path directo OpenAI.
+  Agentes (`@menciones`) y los wrappers Anthropic/Responses siguen
+  bufferizados (sus sub-requests internos no piden stream).
+- Test: upstream SSE que duerme 600 ms entre deltas — el primero llega en
+  <450 ms con el upstream aún abierto; cierre con `finish_reason` + `[DONE]`
+  y headers presentes.
+
 ## Unreleased (disponibilidad: quiet log)
 
 - `--quiet` / env `AUTOTIER_QUIET=1`: ninguna escritura a disco por
