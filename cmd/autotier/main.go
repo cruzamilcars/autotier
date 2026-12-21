@@ -118,6 +118,7 @@ func cmdProxy(args []string) int {
 	rateLimit := fs.Int("rate-limit", 0, "requests por minuto (token bucket global; 0 = 240; negativo = off)")
 	cacheMax := fs.Int("cache-max", 0, "techo del cache de routing (0 = 4096 entradas; negativo = sin techo)")
 	logMaxMB := fs.Int64("log-max-mb", 0, "techo del log JSONL en MB con rotacion a .1 (0 = 50 MB; negativo = sin rotacion)")
+	quiet := fs.Bool("quiet", false, "sin escritura de log por request (o env AUTOTIER_QUIET=1)")
 	timeoutHaiku := fs.Int("timeout-haiku", 30, "timeout de upstream para haiku-tier (segundos)")
 	timeoutBalanced := fs.Int("timeout-balanced", 60, "timeout de upstream para balanced-tier (segundos)")
 	timeoutFrontier := fs.Int("timeout-frontier", 180, "timeout de upstream para frontier-tier (segundos)")
@@ -162,6 +163,7 @@ func cmdProxy(args []string) int {
 			"frontier-tier": time.Duration(*timeoutFrontier) * time.Second,
 		},
 		LogMaxBytes: logMaxMBOrEnv(*logMaxMB) * 1024 * 1024,
+		Quiet:       *quiet || envTruthy("AUTOTIER_QUIET"),
 		LogPath:     *logPath, Mode: policy.Mode(*mode),
 		MinTier: minTierNorm, MaxCostUSD: *maxCost, AgentsDir: *agentsDir,
 		LearnPath: *learnPath, Deny: deny,
@@ -266,6 +268,11 @@ func apiKeyOrEnv(flag string) string {
 		return k
 	}
 	return os.Getenv("OPENAI_API_KEY")
+}
+
+func envTruthy(name string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	return v == "1" || v == "true" || v == "yes"
 }
 
 func proxyKeyOrEnv(flag string) string {

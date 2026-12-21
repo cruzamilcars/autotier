@@ -50,14 +50,17 @@ type Config struct {
 	// 50 MB; negativo = sin rotacion, opt-in explicito documentado como
 	// riesgo de disco). Routers de larga ejecucion sin rotacion agotan disco.
 	LogMaxBytes int64
-	Mock        bool
-	LogPath     string
-	Mode        policy.Mode
-	MinTier     string
-	MaxCostUSD  float64
-	AgentsDir   string   // registry de agentes nombrados ("agents" por defecto)
-	LearnPath   string   // estado bandit JSON (vacio = solo reglas)
-	Deny        []string // veto global de tiers (fail closed)
+	// Quiet: sin escritura a disco por request (despliegues embebidos/sin
+	// volumen persistente). El learn/memoria en proceso no se afecta.
+	Quiet      bool
+	Mock       bool
+	LogPath    string
+	Mode       policy.Mode
+	MinTier    string
+	MaxCostUSD float64
+	AgentsDir  string   // registry de agentes nombrados ("agents" por defecto)
+	LearnPath  string   // estado bandit JSON (vacio = solo reglas)
+	Deny       []string // veto global de tiers (fail closed)
 }
 
 type chatMessage struct {
@@ -159,6 +162,15 @@ func (s *Server) cacheMaxEntries() int {
 		return defaultCacheMaxEntries
 	}
 	return s.cfg.CacheMaxEntries
+}
+
+// appendRecord centraliza la escritura del log: con Quiet no toca el
+// disco (ni siquiera abre el archivo). El learn sigue operando en memoria.
+func (s *Server) appendRecord(r store.Record) {
+	if s.cfg.Quiet {
+		return
+	}
+	_ = store.AppendWithLimit(s.cfg.LogPath, r, s.logMaxBytes())
 }
 
 // logMaxBytes: techo vigente del log JSONL (negativo = sin rotacion).
@@ -516,12 +528,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if hit, ok := s.cache[key]; ok {
 		hitResp := hit.resp
 		s.mu.Unlock()
-		_ = store.AppendWithLimit(s.cfg.LogPath, store.Record{
+		s.appendRecord(store.Record{
 			Tier: hitResp.Router.Tier, Provider: hitResp.Router.Provider, Model: hitResp.Router.Model,
 			Domain: hitResp.Router.Domain, Mode: hitResp.Router.Mode,
 			InTokens: hitResp.Usage.PromptTokens, OutTokens: hitResp.Usage.CompletionTokens,
 			LatencyMs: 0, QualityPass: true, Cached: true, Decider: "cache",
-		}, s.logMaxBytes())
+		})
 		s.metrics.requests.Add(1)
 		s.metrics.cacheHits.Add(1)
 		s.metrics.qualityPass.Add(1)
@@ -628,7 +640,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pass := gate.Check(text, req.TestsFailed).Pass
-	_ = store.AppendWithLimit(s.cfg.LogPath, store.Record{
+	s.appendRecord(store.Record{
 		Tier: tier, Provider: resp.Router.Provider, Model: resp.Router.Model,
 		Domain: domain, Mode: string(dec.Mode),
 		InTokens: inT, OutTokens: outT, CostUSD: cost,
@@ -636,7 +648,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Escalations: escalations,
 		QualityPass: pass,
 		Decider:     decider,
-	}, s.logMaxBytes())
+	})
 	s.metrics.requests.Add(1)
 	if escalations > 0 {
 		s.metrics.escalations.Add(uint64(escalations))

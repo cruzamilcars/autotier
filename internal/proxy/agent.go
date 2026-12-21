@@ -263,14 +263,14 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	}
 	qpass := gate.Check(text, o.TestsFailed).Pass
 
-	_ = store.AppendWithLimit(s.cfg.LogPath, store.Record{
+	s.appendRecord(store.Record{
 		Tier: finalTier, Provider: prov.Provider, Model: prov.Model,
 		Domain: domain, Mode: string(mode),
 		InTokens: estIn, OutTokens: outT, CostUSD: cost,
 		LatencyMs:   float64(latency.Milliseconds()),
 		Escalations: esc, QualityPass: qpass,
 		Agent: a.Name, Parent: o.Parent, Decider: decider,
-	}, s.logMaxBytes())
+	})
 	s.metrics.requests.Add(1)
 	if esc > 0 {
 		s.metrics.escalations.Add(uint64(esc))
