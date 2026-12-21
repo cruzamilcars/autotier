@@ -186,6 +186,13 @@ go run ./cmd/autotier proxy --log-max-mb 25   # techo del JSONL en MB
 Al superar el techo rota a `<log>.1` (máximo 2 × techo en disco).
 Con `--quiet` (o `AUTOTIER_QUIET=1`) no hay escritura a disco por request.
 
+## Config file
+
+`autotier.yaml` en el cwd (o `--config ruta`): una clave por línea
+(`port: 4000`, `mode: cost`, `quiet: true`…). Precedencia: flag > env >
+archivo > default. Claves desconocidas = error al arrancar. Ver
+`autotier.yaml.example`.
+
 ## Apagado elegante
 
 Ctrl+C / SIGTERM: deja de aceptar conexiones nuevas y drena las requests
