@@ -32,7 +32,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -188,7 +187,15 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeResponsesError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error")
 		return
 	}
-	b, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	b, err := readRequestBody(r)
+	if err == errBodyTooLarge {
+		writeResponsesError(w, http.StatusRequestEntityTooLarge, "request body too large", "invalid_request_error")
+		return
+	}
+	if err != nil {
+		writeResponsesError(w, http.StatusBadRequest, "bad body", "invalid_request_error")
+		return
+	}
 	flat, err := flattenResponses(b)
 	if err != nil {
 		writeResponsesError(w, http.StatusBadRequest, "bad json", "invalid_request_error")

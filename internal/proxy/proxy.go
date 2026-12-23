@@ -457,8 +457,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	body, err := readRequestBody(r)
 	if err != nil {
+		if err == errBodyTooLarge {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "bad body", http.StatusBadRequest)
 		return
 	}
@@ -703,6 +707,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// maxRequestBody: techo de body por request (4 MiB). Leer con limite+1
+// permite distinguir "exactamente en el limite" de "truncado": sin esto un
+// body gigante se cortaba en silencio y el JSON roto devolvia un 400
+// "bad json" mentirosa en vez de un 413 honesto.
+const maxRequestBody = 4 << 20
+
+var errBodyTooLarge = fmt.Errorf("request body exceeds %d bytes", maxRequestBody)
+
+func readRequestBody(r *http.Request) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxRequestBody {
+		return nil, errBodyTooLarge
+	}
+	return b, nil
+}
+
 // upstreamTimeout: timeout por tier (default 120 s sin entrada).
 func (s *Server) upstreamTimeout(tier string) time.Duration {
 	if timeout, ok := s.cfg.UpstreamTimeouts[tier]; ok && timeout > 0 {
@@ -854,7 +877,15 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	b, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	b, err := readRequestBody(r)
+	if err == errBodyTooLarge {
+		writeAnthropicJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	if err != nil {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
 	flat, err := flattenAnthropic(b)
 	if err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 )
@@ -247,7 +246,15 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		writeAnthropicJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	b, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	b, err := readRequestBody(r)
+	if err == errBodyTooLarge {
+		writeAnthropicJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	if err != nil {
+		writeAnthropicJSONError(w, http.StatusBadRequest, "bad body")
+		return
+	}
 	flat, err := flattenAnthropic(b)
 	if err != nil {
 		writeAnthropicJSONError(w, http.StatusBadRequest, "bad json")

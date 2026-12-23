@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (seguridad: limite de body explicito)
+
+- Bodies >4 MiB responden **413** en los 4 paths en vez de truncarse en
+  silencio y devolver un 400 `bad json` mentiroso. `readRequestBody` lee
+  limite+1 para distinguir "exactamente en el limite" (pasa) de "truncado"
+  (413 con el error shape de cada path).
+- Tests: 413 en chat/messages/responses/count_tokens con body > limite;
+  body normal sigue en 200.
+
 ## [0.2.0] - 2026-12-23
 
 Surface completa de gateway multi-protocolo y hardening operativo.
