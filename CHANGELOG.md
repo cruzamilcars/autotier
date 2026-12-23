@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.0] - 2026-12-23
+
+Surface completa de gateway multi-protocolo y hardening operativo.
+Detalle por pieza en las secciones Unreleased siguientes (se conservan
+como cronica).
+
+### Compatibilidad de API
+- `/v1/responses` (OpenAI Responses API, #9), content array + system en
+  ambos paths (#5, #6), senal agentica tools + `max_completion_tokens`
+  (#7), streaming SSE nativo Anthropic (#8), `/v1/messages/count_tokens`
+  (#10), filtro `?tier=` en `/v1/models` (#22).
+
+### Seguridad
+- Auth Bearer fail-closed del gateway (#11), rate limit token bucket
+  (#12), techo del cache de routing (#13), rotacion del log JSONL (#15),
+  toolchain go1.27.5 + govulncheck en CI (#20), Go 1.23 -> 1.27 (#14).
+
+### Observabilidad y disponibilidad
+- `/metrics` Prometheus (#16), `/readyz` con chequeo real (#17),
+  headers `X-Autotier-*` (#18), apagado elegante con drain (#19),
+  quiet log (#23), config file `autotier.yaml` (#25).
+
+### Velocidad
+- Timeout de upstream por tier (#21) y streaming passthrough TTFT
+  en `/v1/chat/completions` (#24).
+
 ## Unreleased (integracion: config file)
 
 - `--config <path>` / `autotier.yaml` en el cwd: archivo plano
