@@ -108,6 +108,12 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		Model: in.Model, MaxTokens: in.MaxTokens,
 		Agent: in.Agent, Pin: in.Pin, Deny: in.Deny,
 		TestsFailed: in.TestsFailed, Stream: in.Stream,
+		// Traducidos al dialecto OpenAI: el upstream interno de todos los
+		// paths es /chat/completions. Sin esto los tools del agentic loop
+		// llegaban a chatRequest en cero (handleAnthropic y handleCountTokens
+		// leian un campo que este flatten nunca llenaba).
+		Tools:      anthropicToolsToOpenAI(in.Tools),
+		ToolChoice: anthropicToolChoiceToOpenAI(in.ToolChoice),
 	}
 	anyImage := false
 	anyTools := nonEmptyArray(in.Tools)
@@ -159,6 +165,96 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 	return out, nil
 }
 
+// anthropicToolsToOpenAI traduce la definicion de tools de Anthropic
+// [{name, description, input_schema}] al dialecto OpenAI
+// [{type:"function", function:{name, description, parameters}}] que es lo
+// que espera /chat/completions. Forma rara o sin name -> nil (nunca basura
+// en el payload del upstream).
+func anthropicToolsToOpenAI(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var in []struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		InputSchema json.RawMessage `json:"input_schema"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil || len(in) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(in))
+	for _, t := range in {
+		if t.Name == "" {
+			continue
+		}
+		fn := map[string]any{"name": t.Name}
+		if t.Description != "" {
+			fn["description"] = t.Description
+		}
+		if len(t.InputSchema) > 0 {
+			fn["parameters"] = t.InputSchema
+		}
+		out = append(out, map[string]any{"type": "function", "function": fn})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// anthropicToolChoiceToOpenAI: "auto"|"any"|"none" o {type:tool|auto|any,
+// name} -> "auto"|"required"|"none" o {type:function, function:{name}}.
+// Forma desconocida -> nil (el upstream decide su default).
+func anthropicToolChoiceToOpenAI(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		switch s {
+		case "auto", "none":
+			return raw
+		case "any":
+			return json.RawMessage(`"required"`)
+		default:
+			return nil
+		}
+	}
+	var obj struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil
+	}
+	switch obj.Type {
+	case "auto":
+		return json.RawMessage(`"auto"`)
+	case "none":
+		return json.RawMessage(`"none"`)
+	case "any":
+		return json.RawMessage(`"required"`)
+	case "tool":
+		if obj.Name == "" {
+			return nil
+		}
+		b, err := json.Marshal(map[string]any{
+			"type":     "function",
+			"function": map[string]string{"name": obj.Name},
+		})
+		if err != nil {
+			return nil
+		}
+		return b
+	default:
+		return nil
+	}
+}
+
 // writeAnthropicSSE emite la respuesta de /v1/messages en el wire format de
 // streaming de Anthropic (docs.anthropic.com/en/api/messages-streaming):
 // message_start -> content_block_start -> content_block_delta* ->
@@ -169,10 +265,14 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 // Code, Cline, SDK Python/TS— esperan SSE y se quedaban colgados o fallaban
 // al parsear. Emitir los eventos con nombre (linea "event:") es obligatorio:
 // sin ella el SDK no reconoce los frames.
-func writeAnthropicSSE(w http.ResponseWriter, model, text string, inTokens, outTokens int) {
+func writeAnthropicSSE(w http.ResponseWriter, cr chatResponse) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	model := cr.Router.Model
+	text := cr.Choices[0].Message.Content
+	inTokens, outTokens := cr.Usage.PromptTokens, cr.Usage.CompletionTokens
+	toolCalls := parseToolCalls(cr.Choices[0].Message.ToolCalls)
 	emit := func(event string, v any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
@@ -189,30 +289,61 @@ func writeAnthropicSSE(w http.ResponseWriter, model, text string, inTokens, outT
 			"usage": map[string]int{"input_tokens": inTokens, "output_tokens": 0},
 		},
 	})
-	emit("content_block_start", map[string]any{
-		"type": "content_block_start", "index": 0,
-		"content_block": map[string]any{"type": "text", "text": ""},
-	})
-	runes := []rune(text)
-	n := len(runes)
-	parts := 8
-	if n < parts {
-		parts = 1
-	}
-	for i := 0; i < parts; i++ {
-		chunk := string(runes[i*n/parts : (i+1)*n/parts])
-		if chunk == "" {
-			continue
-		}
-		emit("content_block_delta", map[string]any{
-			"type": "content_block_delta", "index": 0,
-			"delta": map[string]any{"type": "text_delta", "text": chunk},
+	// Bloque de texto (siempre presente salvo que la respuesta sean solo
+	// tool_use: ahi el primer bloque es la herramienta).
+	idx := 0
+	if text != "" || len(toolCalls) == 0 {
+		emit("content_block_start", map[string]any{
+			"type": "content_block_start", "index": 0,
+			"content_block": map[string]any{"type": "text", "text": ""},
 		})
+		runes := []rune(text)
+		n := len(runes)
+		parts := 8
+		if n < parts {
+			parts = 1
+		}
+		for i := 0; i < parts; i++ {
+			chunk := string(runes[i*n/parts : (i+1)*n/parts])
+			if chunk == "" {
+				continue
+			}
+			emit("content_block_delta", map[string]any{
+				"type": "content_block_delta", "index": 0,
+				"delta": map[string]any{"type": "text_delta", "text": chunk},
+			})
+		}
+		emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		idx = 1
 	}
-	emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	// tool_use: block start + input_json_delta con el JSON de arguments
+	// (es lo que el SDK espera para reconstruir la llamada).
+	for i, tc := range toolCalls {
+		emit("content_block_start", map[string]any{
+			"type": "content_block_start", "index": idx,
+			"content_block": map[string]any{
+				"type":  "tool_use",
+				"id":    toolCallID(tc, i),
+				"name":  tc.Function.Name,
+				"input": map[string]any{},
+			},
+		})
+		if tc.Function.Arguments != "" {
+			emit("content_block_delta", map[string]any{
+				"type": "content_block_delta", "index": idx,
+				"delta": map[string]any{"type": "input_json_delta", "partial_json": tc.Function.Arguments},
+			})
+		}
+		emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": idx})
+		idx++
+	}
+	stopReason := "end_turn"
+	if len(toolCalls) > 0 {
+		stopReason = "tool_use"
+	}
 	emit("message_delta", map[string]any{
 		"type":  "message_delta",
-		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
+		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
 		"usage": map[string]int{"output_tokens": outTokens},
 	})
 	emit("message_stop", map[string]any{"type": "message_stop"})

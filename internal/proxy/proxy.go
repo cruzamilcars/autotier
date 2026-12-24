@@ -105,6 +105,87 @@ type chatRequest struct {
 	ResponseFormat  json.RawMessage `json:"response_format,omitempty"`
 }
 
+// execResult es la salida del cascade: texto para el cliente, los
+// tool_calls upstream crudos (dialecto OpenAI) y el finish_reason real.
+// Finish vacio significa "el upstream no senalo finish" -> stop por defecto.
+type execResult struct {
+	Text      string
+	ToolCalls json.RawMessage
+	Finish    string
+}
+
+// streamHooks conecta el cascade con el wire del cliente en streaming.
+// onDelta lleva texto (content); onRaw lleva el data crudo del chunk SSE
+// del upstream para reemitir tool_calls tal cual (los deltas index/id/
+// function no se reescriben porque el cliente los acumula por index).
+type streamHooks struct {
+	onStart func(tier, model string, escalations int)
+	onDelta func(string)
+	onRaw   func(string)
+}
+
+// toolCall es la forma OpenAI de una llamada a funcion.
+type toolCall struct {
+	ID       string `json:"id,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+// parseToolCalls decodifica el array tool_calls de una respuesta. Crudo y
+// tolerante: forma rara o ausente -> nil (nunca rompe la respuesta).
+func parseToolCalls(raw json.RawMessage) []toolCall {
+	if len(raw) == 0 {
+		return nil
+	}
+	var tcs []toolCall
+	if err := json.Unmarshal(raw, &tcs); err != nil {
+		return nil
+	}
+	return tcs
+}
+
+// toolCallID: id estable para los clientes; el upstream real siempre manda
+// id, pero un upstream sin el campo (o mock) no debe producir ids vacios
+// (Anthropic exige no vacio en los bloques tool_use).
+func toolCallID(tc toolCall, i int) string {
+	if tc.ID != "" {
+		return tc.ID
+	}
+	return fmt.Sprintf("call_autotier_%d", i)
+}
+
+// upstreamPayload arma el body de /chat/completions del upstream. Los
+// campos agentic del cliente (tools, tool_choice, response_format,
+// reasoning_effort) viajan SOLO si el cliente los trajo: son json.RawMessage
+// y se incrustan tal cual (dialecto OpenAI identico al cliente).
+func upstreamPayload(model, prompt string, outTokens int, stream bool, fwd *chatRequest) map[string]any {
+	payload := map[string]any{
+		"model":      model,
+		"max_tokens": outTokens,
+		"stream":     stream,
+		"messages":   []map[string]string{{"role": "user", "content": prompt}},
+	}
+	if fwd == nil {
+		return payload
+	}
+	if len(fwd.Tools) > 0 {
+		payload["tools"] = fwd.Tools
+	}
+	if len(fwd.ToolChoice) > 0 {
+		payload["tool_choice"] = fwd.ToolChoice
+	}
+	if len(fwd.ResponseFormat) > 0 {
+		payload["response_format"] = fwd.ResponseFormat
+	}
+	if len(fwd.ReasoningEffort) > 0 {
+		payload["reasoning_effort"] = fwd.ReasoningEffort
+	}
+	return payload
+}
+
 type chatChoice struct {
 	Index        int         `json:"index"`
 	Message      chatMessage `json:"message"`
@@ -688,25 +769,31 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	// Streaming passthrough: con stream:true los deltas del upstream salen
 	// en vivo (TTFT real). onStart fija los headers de decision justo antes
-	// del primer byte (Tier/Model/Decider conocidos ahi).
+	// del primer byte (Tier/Model/Decider conocidos ahi). onRaw reemite los
+	// chunks crudos con tool_calls (forma del upstream intacta); onFinish
+	// guarda el finish_reason real para el cierre del stream.
 	streamStarted := false
-	var onStart func(string, string, int)
-	var onDelta func(string)
+	var hooks *streamHooks
 	if req.Stream {
-		onStart = func(startTier, model string, esc int) {
-			w.Header().Set("X-Autotier-Tier", startTier)
-			w.Header().Set("X-Autotier-Model", model)
-			w.Header().Set("X-Autotier-Decider", decider)
-			if esc > 0 {
-				w.Header().Set("X-Autotier-Escalations", fmt.Sprintf("%d", esc))
-			}
-			streamStarted = true
-		}
-		onDelta = func(chunk string) {
-			writeSSEChunk(w, chunk, "chatcmpl-autotier")
+		hooks = &streamHooks{
+			onStart: func(startTier, model string, esc int) {
+				w.Header().Set("X-Autotier-Tier", startTier)
+				w.Header().Set("X-Autotier-Model", model)
+				w.Header().Set("X-Autotier-Decider", decider)
+				if esc > 0 {
+					w.Header().Set("X-Autotier-Escalations", fmt.Sprintf("%d", esc))
+				}
+				streamStarted = true
+			},
+			onDelta: func(chunk string) {
+				writeSSEChunk(w, chunk, "chatcmpl-autotier")
+			},
+			onRaw: func(data string) {
+				writeSSERawChunk(w, data)
+			},
 		}
 	}
-	text, tier, prov, escalations, err := s.executeStream(tier, prompt, estOut, forceFail, req.TestsFailed, deny, onStart, onDelta)
+	res, tier, prov, escalations, err := s.executeStream(tier, prompt, estOut, forceFail, &req, deny, hooks)
 	if err != nil {
 		if strings.Contains(err.Error(), "no healthy provider") {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -719,7 +806,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	final := catalog.ByID(catalog.Default(), tier)
 	inT := estIn
-	outT := estimateTokens(text)
+	outT := estimateTokens(res.Text)
 	cost := 0.0
 	if final != nil {
 		cost = catalog.CostFor(*final, inT, outT)
@@ -732,7 +819,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	resp := chatResponse{ID: "chatcmpl-autotier", Object: "chat.completion"}
 	resp.Created = time.Now().Unix()
-	resp.Choices = []chatChoice{{Index: 0, Message: chatMessage{Role: "assistant", Content: text}, FinishReason: "stop"}}
+	resp.Choices = []chatChoice{{
+		Index: 0,
+		Message: chatMessage{
+			Role:      "assistant",
+			Content:   res.Text,
+			ToolCalls: res.ToolCalls,
+		},
+		FinishReason: finishOrDefault(res),
+	}}
 	resp.Usage.PromptTokens = inT
 	resp.Usage.CompletionTokens = outT
 	resp.Usage.TotalTokens = inT + outT
@@ -753,7 +848,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		resp.Model = prov.Model
 	}
 
-	pass := gate.Check(text, req.TestsFailed).Pass
+	pass := gate.Check(res.Text, req.TestsFailed).Pass
 	s.appendRecord(store.Record{
 		Tier: tier, Provider: resp.Router.Provider, Model: resp.Router.Model,
 		Domain: domain, Mode: string(dec.Mode),
@@ -786,11 +881,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if req.Stream {
 		if streamStarted {
-			// Passthrough ya emitio los deltas en vivo: solo cierre.
-			writeSSEFinish(w, resp.ID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+			// Passthrough ya emitio los deltas en vivo: solo cierre con el
+			// finish_reason real del upstream (tool_calls/stop/...).
+			writeSSEFinish(w, resp.ID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Choices[0].FinishReason)
 			return
 		}
-		writeSSE(w, text, resp.ID)
+		writeSSE(w, res.Text, resp.ID)
 		return
 	}
 	writeJSON(w, resp)
@@ -824,28 +920,25 @@ func (s *Server) upstreamTimeout(tier string) time.Duration {
 }
 
 // completeStream llama al upstream pidiendo stream:true y emite cada delta
-// a onDelta A MEDIDA que llega (TTFT real). Devuelve el texto completo
-// acumulado (para cache/gate/log). Mock: emite el texto de una vez.
-func (s *Server) completeStream(tier, model, prompt string, outTokens int, forcePoor bool, onDelta func(string)) (string, error) {
+// A MEDIDA que llega (TTFT real). h.onDelta recibe texto; h.onRaw recibe el
+// data crudo de los chunks con tool_calls (no se reescribe su forma);
+// h.onFinish reporta el finish_reason real del upstream. fwd reenvia los
+// campos agentic del cliente original. Mock: emite el texto de una vez.
+func (s *Server) completeStream(tier, model, prompt string, outTokens int, forcePoor bool, h *streamHooks, fwd *chatRequest) (execResult, error) {
 	if s.cfg.Mock || s.cfg.UpstreamURL == "" {
 		text := mockComplete(tier, prompt, forcePoor)
-		if onDelta != nil && text != "" {
-			onDelta(text)
+		if h != nil && h.onDelta != nil && text != "" {
+			h.onDelta(text)
 		}
-		return text, nil
+		return execResult{Text: text}, nil
 	}
 	upstream := strings.TrimRight(s.cfg.UpstreamURL, "/") + "/chat/completions"
-	payload := map[string]any{
-		"model":      model,
-		"max_tokens": outTokens,
-		"stream":     true,
-		"messages":   []map[string]string{{"role": "user", "content": prompt}},
-	}
+	payload := upstreamPayload(model, prompt, outTokens, true, fwd)
 	b, _ := json.Marshal(payload)
 	client := &http.Client{Timeout: s.upstreamTimeout(tier)}
 	upReq, err := http.NewRequest(http.MethodPost, upstream, bytes.NewReader(b))
 	if err != nil {
-		return "", err
+		return execResult{}, err
 	}
 	upReq.Header.Set("Content-Type", "application/json")
 	if s.cfg.UpstreamAPIKey != "" {
@@ -853,14 +946,15 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 	}
 	resp, err := client.Do(upReq)
 	if err != nil {
-		return "", err
+		return execResult{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		return "", fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
+		return execResult{}, fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
 	}
 	var acc strings.Builder
+	finish := ""
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for scanner.Scan() {
@@ -875,42 +969,51 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content   string            `json:"content"`
+					ToolCalls []json.RawMessage `json:"tool_calls"`
 				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil || len(chunk.Choices) == 0 {
 			continue
 		}
-		if c := chunk.Choices[0].Delta.Content; c != "" {
+		choice := chunk.Choices[0]
+		if choice.FinishReason != nil && *choice.FinishReason != "" {
+			finish = *choice.FinishReason
+		}
+		// tool_calls: reemitir el chunk crudo tal cual al cliente (los
+		// deltas index/id/function no se reescriben). Si el mismo chunk
+		// trae content, onDelta lo emite aparte: el SDK lo concatena.
+		if len(choice.Delta.ToolCalls) > 0 && h != nil && h.onRaw != nil {
+			h.onRaw(data)
+		}
+		if c := choice.Delta.Content; c != "" {
 			acc.WriteString(c)
-			if onDelta != nil {
-				onDelta(c)
+			if h != nil && h.onDelta != nil {
+				h.onDelta(c)
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return acc.String(), err
+		return execResult{Text: acc.String(), Finish: finish}, err
 	}
-	return acc.String(), nil
+	return execResult{Text: acc.String(), Finish: finish}, nil
 }
 
-// complete llama al upstream o al mock determinista.
-func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor bool) (string, error) {
+// complete llama al upstream o al mock determinista. fwd lleva los campos
+// agentic del cliente original (tools/tool_choice/...) para reenviarlos.
+func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor bool, fwd *chatRequest) (execResult, error) {
 	if s.cfg.Mock || s.cfg.UpstreamURL == "" {
-		return mockComplete(tier, prompt, forcePoor), nil
+		return execResult{Text: mockComplete(tier, prompt, forcePoor)}, nil
 	}
 	upstream := strings.TrimRight(s.cfg.UpstreamURL, "/") + "/chat/completions"
-	payload := map[string]any{
-		"model":      model,
-		"max_tokens": outTokens,
-		"messages":   []map[string]string{{"role": "user", "content": prompt}},
-	}
+	payload := upstreamPayload(model, prompt, outTokens, false, fwd)
 	b, _ := json.Marshal(payload)
 	client := &http.Client{Timeout: s.upstreamTimeout(tier)}
 	upReq, err := http.NewRequest(http.MethodPost, upstream, bytes.NewReader(b))
 	if err != nil {
-		return "", err
+		return execResult{}, err
 	}
 	upReq.Header.Set("Content-Type", "application/json")
 	if s.cfg.UpstreamAPIKey != "" {
@@ -918,26 +1021,30 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 	}
 	resp, err := client.Do(upReq)
 	if err != nil {
-		return "", err
+		return execResult{}, err
 	}
 	defer resp.Body.Close()
 	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
+		return execResult{}, fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
 	}
 	// Intenta forma OpenAI; si no, devuelve texto crudo.
 	var parsed chatResponse
 	if err := json.Unmarshal(rb, &parsed); err == nil && len(parsed.Choices) > 0 {
-		return parsed.Choices[0].Message.Content, nil
+		return execResult{
+			Text:      parsed.Choices[0].Message.Content,
+			ToolCalls: parsed.Choices[0].Message.ToolCalls,
+			Finish:    parsed.Choices[0].FinishReason,
+		}, nil
 	}
 	var generic struct {
 		Content string `json:"content"`
 		Text    string `json:"text"`
 	}
 	if err := json.Unmarshal(rb, &generic); err == nil && (generic.Content != "" || generic.Text != "") {
-		return generic.Content + generic.Text, nil
+		return execResult{Text: generic.Content + generic.Text}, nil
 	}
-	return string(rb), nil
+	return execResult{Text: string(rb)}, nil
 }
 
 // mockComplete determinista para demos/tests sin API keys.
@@ -987,7 +1094,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	// X-Autotier-Pin/Deny ya funcionaban por copia de r.Header.
 	// La senal agentica (HasTools/tools) tambien viaja: sin ella el loop
 	// con herramientas ruteaba como prompt simple tras el reenvio.
-	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed, HasTools: flat.HasTools, Tools: flat.Tools})
+	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed, HasTools: flat.HasTools, Tools: flat.Tools, ToolChoice: flat.ToolChoice})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header
 	rec := &captureWriter{header: http.Header{}}
@@ -1014,18 +1121,43 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	// de esa respuesta no llegan al cliente - replicarlos en la real.
 	setAutotierHeaders(w, cr, false)
 	text := cr.Choices[0].Message.Content
+	toolCalls := parseToolCalls(cr.Choices[0].Message.ToolCalls)
 	if flat.Stream {
-		writeAnthropicSSE(w, cr.Router.Model, text, cr.Usage.PromptTokens, cr.Usage.CompletionTokens)
+		writeAnthropicSSE(w, cr)
 		return
 	}
+	content := []map[string]any{}
+	if text != "" || len(toolCalls) == 0 {
+		content = append(content, map[string]any{"type": "text", "text": text})
+	}
+	for i, tc := range toolCalls {
+		// input debe ser un objeto JSON: arguments es un string; si no
+		// parsea (o viene vacio) -> objeto vacio, nunca string crudo.
+		var input any = map[string]any{}
+		if tc.Function.Arguments != "" {
+			var parsed any
+			if err := json.Unmarshal([]byte(tc.Function.Arguments), &parsed); err == nil {
+				input = parsed
+			}
+		}
+		content = append(content, map[string]any{
+			"type":  "tool_use",
+			"id":    toolCallID(tc, i),
+			"name":  tc.Function.Name,
+			"input": input,
+		})
+	}
+	stopReason := "end_turn"
+	if len(toolCalls) > 0 {
+		stopReason = "tool_use"
+	}
 	out := map[string]any{
-		"id":   "msg_autotier",
-		"type": "message",
-		"role": "assistant",
-		"content": []map[string]string{
-			{"type": "text", "text": text},
-		},
+		"id":            "msg_autotier",
+		"type":          "message",
+		"role":          "assistant",
+		"content":       content,
 		"model":         cr.Router.Model,
+		"stop_reason":   stopReason,
 		"usage":         map[string]int{"input_tokens": cr.Usage.PromptTokens, "output_tokens": cr.Usage.CompletionTokens},
 		"autotier_tier": cr.Router.Tier,
 	}
@@ -1070,10 +1202,40 @@ func writeSSEChunk(w http.ResponseWriter, chunk, id string) {
 	}
 }
 
+// writeSSERawChunk reemite un chunk SSE del upstream TAL CUAL (data crudo).
+// Es el camino de los tool_calls: los deltas index/id/function no se
+// reescriben porque el cliente los acumula por index; inventar la forma
+// aqui romperia los SDK. Idempotente con writeSSEChunk.
+func writeSSERawChunk(w http.ResponseWriter, data string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	fmt.Fprintf(w, "data: %s\n\n", data)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// finishOrDefault: el finish_reason real del upstream; vacio -> stop
+// (mock o upstream sin senal). Con tool_calls y sin senal explicita,
+// tool_calls es lo correcto: los SDK lo usan para disparar el loop.
+func finishOrDefault(res execResult) string {
+	if res.Finish != "" {
+		return res.Finish
+	}
+	if len(res.ToolCalls) > 0 {
+		return "tool_calls"
+	}
+	return "stop"
+}
+
 // writeSSEFinish cierra un stream passthrough: chunk final con
-// finish_reason:stop + usage, luego [DONE] (sin esto algunos SDK repiten
-// la llamada en loop).
-func writeSSEFinish(w http.ResponseWriter, id string, promptTokens, completionTokens int) {
+// finish_reason real (stop por defecto) + usage, luego [DONE] (sin esto
+// algunos SDK repiten la llamada en loop).
+func writeSSEFinish(w http.ResponseWriter, id string, promptTokens, completionTokens int, finish string) {
+	if finish == "" {
+		finish = "stop"
+	}
 	emit := func(v any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(w, "data: %s\n\n", b)
@@ -1084,7 +1246,7 @@ func writeSSEFinish(w http.ResponseWriter, id string, promptTokens, completionTo
 	emit(map[string]any{
 		"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(),
 		"choices": []map[string]any{
-			{"index": 0, "delta": map[string]string{}, "finish_reason": "stop"},
+			{"index": 0, "delta": map[string]string{}, "finish_reason": finish},
 		},
 		"usage": map[string]int{
 			"prompt_tokens":     promptTokens,

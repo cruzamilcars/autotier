@@ -38,6 +38,81 @@ import (
 )
 
 // flattenResponses convierte el body de /v1/responses al chatRequest interno.
+// responsesToolsToOpenAI traduce los tools de la Responses API (forma
+// flat: {type:"function", name, description, parameters}) al wrapper de
+// /chat/completions ({type:"function", function:{...}}). Herramientas no
+// function (web_search, etc.) no existen en chat/completions: se
+// descartan. Forma rara -> nil.
+func responsesToolsToOpenAI(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var in []struct {
+		Type        string          `json:"type"`
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil || len(in) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(in))
+	for _, t := range in {
+		if t.Type != "" && t.Type != "function" {
+			continue
+		}
+		if t.Name == "" {
+			continue
+		}
+		fn := map[string]any{"name": t.Name}
+		if t.Description != "" {
+			fn["description"] = t.Description
+		}
+		if len(t.Parameters) > 0 {
+			fn["parameters"] = t.Parameters
+		}
+		out = append(out, map[string]any{"type": "function", "function": fn})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// responsesToolChoiceToOpenAI: strings identicos en ambos dialectos;
+// {type:"function", name} (flat) -> {type:"function", function:{name}}.
+func responsesToolChoiceToOpenAI(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if s == "auto" || s == "none" || s == "required" {
+			return raw
+		}
+		return nil
+	}
+	var obj struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil || obj.Type != "function" || obj.Name == "" {
+		return nil
+	}
+	b, err := json.Marshal(map[string]any{
+		"type":     "function",
+		"function": map[string]string{"name": obj.Name},
+	})
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 func flattenResponses(body []byte) (chatRequest, error) {
 	var in struct {
 		Model           string          `json:"model"`
@@ -45,6 +120,7 @@ func flattenResponses(body []byte) (chatRequest, error) {
 		Instructions    json.RawMessage `json:"instructions"`
 		Stream          bool            `json:"stream"`
 		Tools           json.RawMessage `json:"tools"`
+		ToolChoice      json.RawMessage `json:"tool_choice"`
 		// Extensiones autotier (paridad con los otros paths; no existen en
 		// la API oficial pero los harnesses internos ya las mandan).
 		Agent       string          `json:"agent,omitempty"`
@@ -61,6 +137,10 @@ func flattenResponses(body []byte) (chatRequest, error) {
 		Agent: in.Agent, Pin: in.Pin, Deny: in.Deny,
 		TestsFailed: in.TestsFailed, Stream: in.Stream,
 		HasTools: nonEmptyArray(in.Tools),
+		// Traducidos al dialecto OpenAI (upstream /chat/completions): el
+		// campo existia pero este flatten nunca lo llenaba.
+		Tools:      responsesToolsToOpenAI(in.Tools),
+		ToolChoice: responsesToolChoiceToOpenAI(in.ToolChoice),
 	}
 
 	// instructions: string o bloques {text} (input_text). Van al principio
@@ -206,7 +286,8 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	sub, _ := json.Marshal(chatRequest{
 		Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens,
 		Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny,
-		TestsFailed: flat.TestsFailed, HasTools: flat.HasTools, Tools: flat.Tools,
+		TestsFailed: flat.TestsFailed, HasTools: flat.HasTools,
+		Tools: flat.Tools, ToolChoice: flat.ToolChoice,
 	})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header
@@ -239,23 +320,43 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	writeResponsesJSON(w, cr)
 }
 
+// responseOutputItems: items de output (mensaje + function_call) comunes
+// al payload no-stream y a los eventos del stream. Con tool_calls la
+// respuesta ya no es solo texto: el SDK necesita los items function_call
+// para disparar el loop agentic.
+func responseOutputItems(cr chatResponse) []map[string]any {
+	text := cr.Choices[0].Message.Content
+	toolCalls := parseToolCalls(cr.Choices[0].Message.ToolCalls)
+	out := []map[string]any{}
+	if text != "" || len(toolCalls) == 0 {
+		out = append(out, map[string]any{
+			"id": "msg_autotier", "type": "message", "status": "completed",
+			"role": "assistant",
+			"content": []map[string]any{{
+				"type": "output_text", "text": text, "annotations": []any{},
+			}},
+		})
+	}
+	for i, tc := range toolCalls {
+		out = append(out, map[string]any{
+			"id": fmt.Sprintf("fc_autotier_%d", i), "type": "function_call",
+			"call_id": toolCallID(tc, i), "name": tc.Function.Name,
+			"arguments": tc.Function.Arguments, "status": "completed",
+		})
+	}
+	return out
+}
+
 // responsesPayload arma el objeto "response" (no-stream y base del stream).
 func responsesPayload(cr chatResponse) map[string]any {
 	inT, outT := cr.Usage.PromptTokens, cr.Usage.CompletionTokens
 	return map[string]any{
-		"id":         "resp_autotier",
-		"object":     "response",
-		"created_at": time.Now().Unix(),
-		"status":     "completed",
-		"model":      cr.Router.Model,
-		"output": []map[string]any{{
-			"id": "msg_autotier", "type": "message", "status": "completed",
-			"role": "assistant",
-			"content": []map[string]any{{
-				"type": "output_text", "text": cr.Choices[0].Message.Content,
-				"annotations": []any{},
-			}},
-		}},
+		"id":            "resp_autotier",
+		"object":        "response",
+		"created_at":    time.Now().Unix(),
+		"status":        "completed",
+		"model":         cr.Router.Model,
+		"output":        responseOutputItems(cr),
 		"usage":         map[string]int{"input_tokens": inT, "output_tokens": outT, "total_tokens": inT + outT},
 		"autotier_tier": cr.Router.Tier,
 	}
@@ -287,22 +388,53 @@ func writeResponsesSSE(w http.ResponseWriter, cr chatResponse) {
 		},
 	}
 	emit("response.created", created)
-	text := cr.Choices[0].Message.Content
-	runes := []rune(text)
-	n := len(runes)
-	parts := 8
-	if n < parts {
-		parts = 1
-	}
-	for i := 0; i < parts; i++ {
-		chunk := string(runes[i*n/parts : (i+1)*n/parts])
-		if chunk == "" {
-			continue
+	items := responseOutputItems(cr)
+	for outputIndex, item := range items {
+		switch item["type"] {
+		case "message":
+			text := cr.Choices[0].Message.Content
+			runes := []rune(text)
+			n := len(runes)
+			parts := 8
+			if n < parts {
+				parts = 1
+			}
+			for i := 0; i < parts; i++ {
+				chunk := string(runes[i*n/parts : (i+1)*n/parts])
+				if chunk == "" {
+					continue
+				}
+				emit("response.output_text.delta", map[string]any{
+					"type": "response.output_text.delta", "item_id": "msg_autotier",
+					"output_index": outputIndex, "content_index": 0, "delta": chunk,
+				})
+			}
+		case "function_call":
+			// Eventos del ciclo completo de un function_call: added ->
+			// arguments delta/done -> item done (los SDK los exigen en
+			// ese orden para disparar el loop agentic).
+			itemID, _ := item["id"].(string)
+			args, _ := item["arguments"].(string)
+			emit("response.output_item.added", map[string]any{
+				"type": "response.output_item.added", "output_index": outputIndex,
+				"item": map[string]any{
+					"id": itemID, "type": "function_call", "status": "in_progress",
+					"call_id": item["call_id"], "name": item["name"], "arguments": "",
+				},
+			})
+			emit("response.function_call_arguments.delta", map[string]any{
+				"type": "response.function_call_arguments.delta", "item_id": itemID,
+				"output_index": outputIndex, "delta": args,
+			})
+			emit("response.function_call_arguments.done", map[string]any{
+				"type": "response.function_call_arguments.done", "item_id": itemID,
+				"output_index": outputIndex, "arguments": args,
+			})
+			emit("response.output_item.done", map[string]any{
+				"type": "response.output_item.done", "output_index": outputIndex,
+				"item": item,
+			})
 		}
-		emit("response.output_text.delta", map[string]any{
-			"type": "response.output_text.delta", "item_id": "msg_autotier",
-			"output_index": 0, "content_index": 0, "delta": chunk,
-		})
 	}
 	emit("response.completed", map[string]any{
 		"type": "response.completed", "response": responsesPayload(cr),

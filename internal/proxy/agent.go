@@ -58,18 +58,22 @@ type AgentResult struct {
 
 // execute corre el cascade barato-primero para un prompt ya resuelto.
 // Extraido del handler para reusarlo en llamadas de agentes.
-func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string) (text, finalTier string, prov *provider.Candidate, escalations int, err error) {
-	return s.executeStream(tier, prompt, estOut, forceFail, testsFailed, deny, nil, nil)
+func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string) (res execResult, finalTier string, prov *provider.Candidate, escalations int, err error) {
+	return s.executeStream(tier, prompt, estOut, forceFail, &chatRequest{TestsFailed: testsFailed}, deny, nil)
 }
 
-// executeStream es execute con streaming real: onDelta recibe cada chunk
-// del upstream A MEDIDA que llega (TTFT en vivo, no bufferizado). Reglas
-// de seguridad del cascade en vivo: una vez emitido el primer delta NO se
-// reintenta (el cliente ya vio texto parcial; un segundo intento duplicaria
-// la salida) - el texto parcial se acepta como respuesta. onStart avisa
-// metadata (tier/modelo/escaladas) justo antes del primer delta, momento
-// en que los headers HTTP todavia pueden setearse.
-func (s *Server) executeStream(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string, onStart func(tier, model string, escalations int), onDelta func(string)) (text, finalTier string, prov *provider.Candidate, escalations int, err error) {
+// executeStream es execute con streaming real: h.onDelta recibe cada chunk
+// de texto del upstream A MEDIDA que llega (TTFT en vivo, no bufferizado);
+// h.onRaw los chunks crudos con tool_calls; h.onFinish el finish_reason
+// real. req (puede ser nil) arrastra los campos agentic del cliente
+// original (tools/tool_choice/...) hasta el payload del upstream y
+// tests_failed para el gate. Reglas de seguridad del cascade en vivo: una
+// vez emitido el primer delta NO se reintenta (el cliente ya vio texto
+// parcial; un segundo intento duplicaria la salida) - el texto parcial se
+// acepta como respuesta. h.onStart avisa metadata (tier/modelo/escaladas)
+// justo antes del primer delta, momento en que los headers HTTP todavia
+// pueden setearse.
+func (s *Server) executeStream(tier, prompt string, estOut int, forceFail bool, req *chatRequest, deny []string, h *streamHooks) (res execResult, finalTier string, prov *provider.Candidate, escalations int, err error) {
 	outTokens := estOut
 	// Respetar el max_tokens del cliente (harnesses como OpenCode piden 32k);
 	// techo alto solo contra valores absurdos. El gasto se controla con maxCostUSD.
@@ -78,26 +82,42 @@ func (s *Server) executeStream(tier, prompt string, estOut int, forceFail, tests
 	}
 	finalTier = tier
 	emitted := false
+	testsFailed := req != nil && req.TestsFailed
 	for attempt := 0; attempt <= 2; attempt++ {
 		cands := provider.DefaultCandidates(finalTier)
 		prov = provider.Pick(cands)
 		if prov == nil {
-			return "", finalTier, nil, escalations, fmt.Errorf("no healthy provider for tier %s", finalTier)
+			return execResult{}, finalTier, nil, escalations, fmt.Errorf("no healthy provider for tier %s", finalTier)
 		}
-		if onDelta != nil {
-			wrapped := func(chunk string) {
-				if !emitted {
-					emitted = true
-					if onStart != nil {
-						onStart(finalTier, prov.Model, escalations)
+		if h != nil && h.onDelta != nil {
+			wrapped := &streamHooks{
+				onStart: h.onStart,
+				onDelta: func(chunk string) {
+					if !emitted {
+						emitted = true
+						if h.onStart != nil {
+							h.onStart(finalTier, prov.Model, escalations)
+						}
 					}
-				}
-				onDelta(chunk)
+					h.onDelta(chunk)
+				},
 			}
-			text, err = s.completeStream(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail, wrapped)
+			if h.onRaw != nil {
+				wrapped.onRaw = func(data string) {
+					if !emitted {
+						emitted = true
+						if h.onStart != nil {
+							h.onStart(finalTier, prov.Model, escalations)
+						}
+					}
+					h.onRaw(data)
+				}
+			}
+			res, err = s.completeStream(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail, wrapped, req)
 		} else {
-			text, err = s.complete(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail)
+			res, err = s.complete(finalTier, prov.Model, prompt, outTokens, attempt == 0 && forceFail, req)
 		}
+		text := res.Text
 		if err != nil && emitted && text != "" {
 			// Parcial ya emitido al cliente: se acepta, no se reintenta.
 			break
@@ -110,7 +130,7 @@ func (s *Server) executeStream(tier, prompt string, estOut int, forceFail, tests
 				escalations++
 				continue
 			}
-			return "", finalTier, prov, escalations, err
+			return execResult{}, finalTier, prov, escalations, err
 		}
 		if g := gate.Check(text, testsFailed); !g.Pass && !emitted {
 			if next, ok := escalateAllowed(finalTier, deny); ok && attempt < 2 {
@@ -121,7 +141,7 @@ func (s *Server) executeStream(tier, prompt string, estOut int, forceFail, tests
 		}
 		break
 	}
-	return text, finalTier, prov, escalations, nil
+	return res, finalTier, prov, escalations, nil
 }
 
 // escalateAllowed sube un rung salvo que este vetado (deny) o sea el tope.
@@ -272,7 +292,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	}
 
 	start := time.Now()
-	text, finalTier, prov, esc, err := s.execute(tier, fullPrompt, estOut, o.ForceFail, o.TestsFailed, deny)
+	execRes, finalTier, prov, esc, err := s.execute(tier, fullPrompt, estOut, o.ForceFail, o.TestsFailed, deny)
 	if err != nil {
 		return res, err
 	}
@@ -280,7 +300,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 
 	models := catalog.Default()
 	final := catalog.ByID(models, finalTier)
-	outT := estimateTokens(text)
+	outT := estimateTokens(execRes.Text)
 	cost := 0.0
 	if final != nil {
 		cost = catalog.CostFor(*final, estIn, outT)
@@ -290,7 +310,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	if frontier > 0 {
 		savings = 100 * (frontier - cost) / frontier
 	}
-	qpass := gate.Check(text, o.TestsFailed).Pass
+	qpass := gate.Check(execRes.Text, o.TestsFailed).Pass
 
 	s.appendRecord(store.Record{
 		Tier: finalTier, Provider: prov.Provider, Model: prov.Model,
@@ -328,7 +348,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	res.QualityPass = qpass
 	res.LatencyMs = float64(latency.Milliseconds())
 	res.Decider = decider
-	res.Text = text
+	res.Text = execRes.Text
 	return res, nil
 }
 
