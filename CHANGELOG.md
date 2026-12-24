@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (seguridad: limite de body explicito)
+## Unreleased (seguridad: limite de body + backpressure)
 
 - Bodies >4 MiB responden **413** en los 4 paths en vez de truncarse en
   silencio y devolver un 400 `bad json` mentiroso. `readRequestBody` lee
@@ -8,6 +8,18 @@
   (413 con el error shape de cada path).
 - Tests: 413 en chat/messages/responses/count_tokens con body > limite;
   body normal sigue en 200.
+- **Techo de requests en vuelo** — `--max-in-flight` / `AUTOTIER_MAX_IN_FLIGHT`
+  / `max-in-flight` en autotier.yaml (default 128; negativo = off). El rate
+  limit cuenta por ventana, no concurrencia: una rafaga simultanea pasaba
+  el bucket y cada request bufferizaba hasta 4 MiB de body (CWE-770, la
+  misma familia que el techo del cache). Slots agotados → **503** honesto
+  con `Retry-After` en el error shape de cada path (Anthropic recibe
+  `overloaded_error`); probes y /metrics siguen respondiendo saturado el
+  gateway. Contador nuevo `autotier_busy_rejected_total`.
+- **Hardening del servidor HTTP** — `ReadTimeout` 60 s (mata trickle-body:
+  1 byte/min sostenia conexion y goroutine para siempre, CWE-400) y
+  `MaxHeaderBytes` 64 KiB (default Go: 1 MiB). `WriteTimeout` queda en 0
+  a proposito: mataria las streams SSE.
 
 ## [0.2.0] - 2026-12-23
 

@@ -16,11 +16,12 @@ import (
 )
 
 type gatewayMetrics struct {
-	requests    atomic.Uint64
-	cacheHits   atomic.Uint64
-	escalations atomic.Uint64
-	qualityPass atomic.Uint64
-	qualityFail atomic.Uint64
+	requests     atomic.Uint64
+	cacheHits    atomic.Uint64
+	escalations  atomic.Uint64
+	qualityPass  atomic.Uint64
+	qualityFail  atomic.Uint64
+	busyRejected atomic.Uint64
 }
 
 func (m *gatewayMetrics) render() string {
@@ -38,7 +39,10 @@ func (m *gatewayMetrics) render() string {
 		fmt.Sprintf("autotier_quality_pass_total %d\n", m.qualityPass.Load()) +
 		"# HELP autotier_quality_fail_total Respuestas que fallaron el gate de calidad.\n" +
 		"# TYPE autotier_quality_fail_total counter\n" +
-		fmt.Sprintf("autotier_quality_fail_total %d\n", m.qualityFail.Load())
+		fmt.Sprintf("autotier_quality_fail_total %d\n", m.qualityFail.Load()) +
+		"# HELP autotier_busy_rejected_total Requests rechazados por el techo de concurrencia (503).\n" +
+		"# TYPE autotier_busy_rejected_total counter\n" +
+		fmt.Sprintf("autotier_busy_rejected_total %d", m.busyRejected.Load())
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {

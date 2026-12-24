@@ -38,6 +38,14 @@ type Config struct {
 	// flood anonimo (agotaria cuota upstream). 0 = default generoso (240);
 	// negativo = off (validado fail-fast en cmd). /healthz fuera.
 	RateLimitPerMin int
+	// MaxInFlight: techo de requests en vuelo (0 = default 128; negativo =
+	// off, opt-in explicito). El rate limit cuenta por ventana de tiempo,
+	// no concurrencia real: una rafaga simultanea pasa el bucket y cada
+	// request bufferiza hasta 4 MiB de body (o mantiene una stream SSE
+	// abierta minutos) -> memoria/fds sin techo (CWE-770, la misma familia
+	// que el techo del cache y del rate limiter). Slots agotados -> 503
+	// honesto con Retry-After en vez de aceptar y explotar.
+	MaxInFlight int
 	// CacheMaxEntries: techo del cache de routing (0 = default 4096;
 	// negativo = sin techo, opt-in explicito documentado como riesgo de
 	// memoria). Al superarlo se desalojan las entradas mas viejas.
@@ -139,7 +147,11 @@ type Server struct {
 	learnMu sync.Mutex
 	rng     *rand.Rand
 	rl      *rateLimiter // nil = rate limit off (RateLimitPerMin < 0)
-	metrics gatewayMetrics
+	// inflight: slots de concurrencia (nil = off). Un request en vuelo
+	// toma un slot durante toda su vida (incluida la stream SSE) y lo
+	// devuelve al terminar; select sin bloqueo para rechazar al lleno.
+	inflight chan struct{}
+	metrics  gatewayMetrics
 }
 
 // cacheEntry: el cache de routing se guarda con timestamp para poder
@@ -153,6 +165,12 @@ type cacheEntry struct {
 }
 
 const defaultCacheMaxEntries = 4096
+
+// defaultMaxInFlight: techo por defecto de requests en vuelo. Generoso
+// para un router local (el cuello de botella real es el upstream), pero
+// finito: una rafaga de N clientes locales sin techo multiplica el 4 MiB
+// de body por request hasta agotar memoria.
+const defaultMaxInFlight = 128
 
 // cacheMaxEntries: techo vigente del cache de routing.
 func (s *Server) cacheMaxEntries() int {
@@ -233,7 +251,16 @@ func New(cfg Config) *Server {
 	if cfg.Mode == "" {
 		cfg.Mode = policy.ModeCost
 	}
+	// Slots de concurrencia: 0 = default; negativo = off (opt-in).
+	if cfg.MaxInFlight < 0 {
+		cfg.MaxInFlight = -1
+	} else if cfg.MaxInFlight == 0 {
+		cfg.MaxInFlight = defaultMaxInFlight
+	}
 	s := &Server{cfg: cfg, cache: map[string]cacheEntry{}, rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	if cfg.MaxInFlight > 0 {
+		s.inflight = make(chan struct{}, cfg.MaxInFlight)
+	}
 	if cfg.RateLimitPerMin >= 0 {
 		perMin := cfg.RateLimitPerMin
 		if perMin == 0 {
@@ -304,10 +331,72 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.ProxyKey != "" {
 		guarded = s.requireProxyAuth(guarded)
 	}
+	// Despues de auth y antes del rate limit: solo requests autorizados
+	// consumen slots, y el rate limit sigue siendo el filtro barato
+	// primero. Probes (/healthz, /readyz) y /metrics quedan fuera del
+	// techo dentro de la propia middleware.
+	guarded = s.concurrencyMiddleware(guarded)
 	if s.rl != nil {
 		guarded = s.rateLimitMiddleware(guarded, s.rl)
 	}
 	return guarded
+}
+
+// concurrencyMiddleware: techo de requests en vuelo (CWE-770). El rate
+// limit cuenta por ventana de tiempo, no concurrencia real: una rafaga
+// simultanea pasa el bucket y cada request bufferiza hasta 4 MiB de body
+// (o mantiene una stream SSE abierta minutos) -> memoria/fds sin techo.
+// Con todos los slots ocupados responde 503 honesto con Retry-After en
+// vez de aceptar y explotar. Solo los 4 paths de carga: probes y
+// /metrics deben seguir respondiendo cuando el gateway esta saturado.
+func (s *Server) concurrencyMiddleware(next http.Handler) http.Handler {
+	if s.inflight == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses":
+			// path de carga: pasa por el techo
+		default:
+			next.ServeHTTP(w, r)
+			return
+		}
+		select {
+		case s.inflight <- struct{}{}:
+			defer func() { <-s.inflight }()
+		default:
+			s.metrics.busyRejected.Add(1)
+			writeBusy(w, r.URL.Path)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// writeBusy: 503 en el error shape de cada path (mismo criterio que el
+// 413 de bodies, #27) + Retry-After para que el cliente reintente en
+// vez de martillar un gateway saturado.
+func writeBusy(w http.ResponseWriter, path string) {
+	const msg = "server busy: too many in-flight requests"
+	w.Header().Set("Retry-After", "1")
+	switch {
+	case strings.HasPrefix(path, "/v1/messages"):
+		// Anthropic: 503 = overloaded_error (no invalid_request_error).
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"type":  "error",
+			"error": map[string]string{"type": "overloaded_error", "message": msg},
+		})
+	case strings.HasPrefix(path, "/v1/responses"):
+		writeResponsesError(w, http.StatusServiceUnavailable, msg, "server_error")
+	default: // OpenAI chat: forma estandar de error del chat completions
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]string{"message": msg, "type": "server_error"},
+		})
+	}
 }
 
 // requireProxyAuth cierra el gateway: sin auth valida, cualquiera que
