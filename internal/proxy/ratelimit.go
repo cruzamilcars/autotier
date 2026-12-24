@@ -57,8 +57,27 @@ func (r *rateLimiter) allow() bool {
 	return true
 }
 
+// writeRateLimited: 429 con Retry-After y el mismo cuerpo JSON que
+// parsean los SDK. Lo comparten el bucket principal (rateLimitMiddleware)
+// y el anonimo de auth fallida (requireProxyAuth): forma identica para
+// no revelar cual bucket gasto el request.
+func writeRateLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"message": "rate limit exceeded, retry later",
+			"type":    "rate_limit_error",
+		},
+	})
+}
+
 // middleware rate limit: 429 con Retry-After y el mismo cuerpo JSON que
 // parsean los SDK. /healthz abierto (los probes no gastan cuota).
+// Con ProxyKey activa solo corre para requests YA autenticados (la auth
+// es el envolvente exterior): el bucket principal es exclusivamente la
+// cuota de los clientes con key valida.
 func (s *Server) rateLimitMiddleware(next http.Handler, rl *rateLimiter) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
@@ -66,15 +85,7 @@ func (s *Server) rateLimitMiddleware(next http.Handler, rl *rateLimiter) http.Ha
 			return
 		}
 		if !rl.allow() {
-			w.Header().Set("Retry-After", "1")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": map[string]string{
-					"message": "rate limit exceeded, retry later",
-					"type":    "rate_limit_error",
-				},
-			})
+			writeRateLimited(w)
 			return
 		}
 		next.ServeHTTP(w, r)

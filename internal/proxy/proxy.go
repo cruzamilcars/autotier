@@ -228,6 +228,11 @@ type Server struct {
 	learnMu sync.Mutex
 	rng     *rand.Rand
 	rl      *rateLimiter // nil = rate limit off (RateLimitPerMin < 0)
+	// rlAnon: bucket aparte para requests con auth fallida (nil = sin
+	// ProxyKey o rate limit off). El flood/brute-force sin key gasta
+	// este bucket, nunca el principal: sin la separacion, un atacante
+	// sin la key devolvia 429 a los clientes autenticados (CWE-770).
+	rlAnon *rateLimiter
 	// inflight: slots de concurrencia (nil = off). Un request en vuelo
 	// toma un slot durante toda su vida (incluida la stream SSE) y lo
 	// devuelve al terminar; select sin bloqueo para rechazar al lleno.
@@ -348,6 +353,12 @@ func New(cfg Config) *Server {
 			perMin = defaultRateLimitPerMin
 		}
 		s.rl = newRateLimiter(perMin)
+		// Bucket anonimo para auth fallida, mismo rate que el principal:
+		// el brute-force sigue acotado pero ya no toca la cuota de los
+		// autenticados.
+		if cfg.ProxyKey != "" {
+			s.rlAnon = newRateLimiter(perMin)
+		}
 	}
 	if cfg.LearnPath != "" {
 		if st, err := learn.Load(cfg.LearnPath); err == nil {
@@ -409,16 +420,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/metrics", s.handleMetrics)
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	guarded := http.Handler(mux)
-	if s.cfg.ProxyKey != "" {
-		guarded = s.requireProxyAuth(guarded)
-	}
-	// Despues de auth y antes del rate limit: solo requests autorizados
-	// consumen slots, y el rate limit sigue siendo el filtro barato
-	// primero. Probes (/healthz, /readyz) y /metrics quedan fuera del
-	// techo dentro de la propia middleware.
+	// Orden de ejecucion (envolvente -> interior): auth -> rate limit ->
+	// concurrencia -> mux; se aplican de dentro hacia afuera. La auth va
+	// FUERA para que un request sin key no gaste bucket compartido ni
+	// slot: con la auth en el interior, el flood anonimo agotaba la
+	// cuota global y el gateway devolvia 429 a sus propios clientes
+	// legitimos (CWE-770) y los requests rechazados ocupaban slots.
+	// Solo un request autenticado que paso el bucket ocupa slot. Las
+	// fallas de auth gastan el bucket aparte rlAnon (dentro de la auth).
+	// Probes (/healthz, /readyz) y /metrics quedan fuera de los techos
+	// dentro de la propia middleware.
 	guarded = s.concurrencyMiddleware(guarded)
 	if s.rl != nil {
 		guarded = s.rateLimitMiddleware(guarded, s.rl)
+	}
+	if s.cfg.ProxyKey != "" {
+		guarded = s.requireProxyAuth(guarded)
 	}
 	return guarded
 }
@@ -485,6 +502,12 @@ func writeBusy(w http.ResponseWriter, path string) {
 // cuota upstream de pago y leeria el catalogo. Comparacion constant-time
 // (crypto/subtle) para no abrir un oraculo de timing; /healthz se queda
 // abierto porque orquestadores/probes solo preguntan liveness.
+//
+// Las fallas de auth consumen el bucket anonimo rlAnon, nunca el
+// principal: sin esa separacion un flood sin key agotaba la cuota
+// compartida y el gateway respondia 429 a sus propios clientes
+// legitimos (CWE-770). El brute-force de la key queda igual de acotado
+// (mismo rate) pero ya no toca la cuota de los autenticados.
 func (s *Server) requireProxyAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
@@ -495,6 +518,13 @@ func (s *Server) requireProxyAuth(next http.Handler) http.Handler {
 		got := r.Header.Get("Authorization")
 		if !strings.HasPrefix(got, prefix) ||
 			subtle.ConstantTimeCompare([]byte(got[len(prefix):]), []byte(s.cfg.ProxyKey)) != 1 {
+			// Auth fallida: gasta el bucket anonimo (si esta activo).
+			// Agotado -> 429 con la misma forma SDK que el rate limit
+			// normal (sin revelar que el motivo es el bucket de auth).
+			if s.rlAnon != nil && !s.rlAnon.allow() {
+				writeRateLimited(w)
+				return
+			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="autotier"`)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
