@@ -25,7 +25,7 @@ func TestPerTierTimeoutExpiresFast(t *testing.T) {
 	})
 
 	start := time.Now()
-	if _, err := s.complete("haiku-tier", "m", "p", 10, false); err == nil {
+	if _, err := s.complete("haiku-tier", "m", "p", 10, false, nil); err == nil {
 		t.Fatalf("haiku con timeout 50ms debio fallar contra upstream de 400ms")
 	}
 	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
@@ -49,7 +49,7 @@ func TestPerTierTimeoutGenerousCompletes(t *testing.T) {
 			"balanced-tier": 5 * time.Second,
 		},
 	})
-	if _, err := s.complete("balanced-tier", "m", "p", 10, false); err != nil {
+	if _, err := s.complete("balanced-tier", "m", "p", 10, false, nil); err != nil {
 		t.Fatalf("balanced con 5s debio completar: %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestPerTierTimeoutDefaultWhenMissing(t *testing.T) {
 	defer slow.Close()
 
 	s := New(Config{UpstreamURL: slow.URL})
-	if _, err := s.complete("frontier-tier", "m", "p", 10, false); err != nil {
+	if _, err := s.complete("frontier-tier", "m", "p", 10, false, nil); err != nil {
 		t.Fatalf("tier sin entrada debio usar default 120s: %v", err)
 	}
 }
