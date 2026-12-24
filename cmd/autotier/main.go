@@ -116,6 +116,7 @@ func cmdProxy(args []string) int {
 	apiKey := fs.String("api-key", "", "Bearer upstream (o env AUTOTIER_API_KEY|OPENAI_API_KEY)")
 	proxyKey := fs.String("proxy-key", "", "auth del gateway (o env AUTOTIER_PROXY_KEY); vacio = abierto")
 	rateLimit := fs.Int("rate-limit", 0, "requests por minuto (token bucket global; 0 = 240; negativo = off)")
+	maxInFlight := fs.Int("max-in-flight", 0, "techo de requests en vuelo (0 = 128; negativo = off)")
 	cacheMax := fs.Int("cache-max", 0, "techo del cache de routing (0 = 4096 entradas; negativo = sin techo)")
 	logMaxMB := fs.Int64("log-max-mb", 0, "techo del log JSONL en MB con rotacion a .1 (0 = 50 MB; negativo = sin rotacion)")
 	quiet := fs.Bool("quiet", false, "sin escritura de log por request (o env AUTOTIER_QUIET=1)")
@@ -223,6 +224,7 @@ func cmdProxy(args []string) int {
 			putStr("proxy-key", "proxy-key", proxyKey)
 		}
 		putInt("rate-limit", "rate-limit", rateLimit)
+		putInt("max-in-flight", "max-in-flight", maxInFlight)
 		putInt("cache-max", "cache-max", cacheMax)
 		putInt64("log-max-mb", "log-max-mb", logMaxMB)
 		putBool("quiet", "quiet", quiet)
@@ -261,11 +263,20 @@ func cmdProxy(args []string) int {
 		fmt.Println("error: rate-limit negativo (usa 0 para el default 240, o un valor positivo)")
 		return 1
 	}
+	// Techo de concurrencia: flag/config > env AUTOTIER_MAX_IN_FLIGHT >
+	// default 128 (en proxy.New). Negativo = off (documentado en la ayuda).
+	maxInFlightVal := *maxInFlight
+	if e := os.Getenv("AUTOTIER_MAX_IN_FLIGHT"); e != "" && *maxInFlight == 0 {
+		if v, err := strconv.Atoi(e); err == nil {
+			maxInFlightVal = v
+		}
+	}
 	srv := proxy.New(proxy.Config{
 		UpstreamURL: *upstream, Mock: *mock || *upstream == "",
 		UpstreamAPIKey:  apiKeyOrEnv(*apiKey),
 		ProxyKey:        proxyKeyOrEnv(*proxyKey),
 		RateLimitPerMin: rateLimitPerMin,
+		MaxInFlight:     maxInFlightVal,
 		CacheMaxEntries: *cacheMax,
 		UpstreamTimeouts: map[string]time.Duration{
 			"haiku-tier":    time.Duration(*timeoutHaiku) * time.Second,
@@ -279,7 +290,18 @@ func cmdProxy(args []string) int {
 		LearnPath: *learnPath, Deny: deny,
 	})
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
-	httpSrv := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// ReadHeaderTimeout ya estaba (10 s, Slowloris de headers). ReadTimeout
+	// acota la lectura completa del request incluido el body: un cliente
+	// que truquea 1 byte/min sostenia la conexion y el goroutine para
+	// siempre (CWE-400; los bodies son JSON de hasta 4 MiB, 60 s es
+	// holgado). MaxHeaderBytes baja el default de 1 MiB a 64 KiB.
+	// WriteTimeout queda en 0 a proposito: mataria las streams SSE.
+	httpSrv := &http.Server{
+		Addr: addr, Handler: srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 	fmt.Printf("autotier %s proxy en http://%s (mode=%s mock=%v log=%s)\n", version, addr, *mode, *mock || *upstream == "", *logPath)
 	fmt.Println("  POST /v1/chat/completions  (OpenAI: Codex, Cursor, Cline, Windsurf, Aider, Kimi)")
 	fmt.Println("  POST /v1/messages          (Anthropic: Claude Code, Cline, Windsurf)")
