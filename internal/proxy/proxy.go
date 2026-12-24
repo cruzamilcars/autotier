@@ -643,6 +643,18 @@ func cacheKey(model, agent, text string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// chatCacheKey: clave del cache de respuestas. El cache guarda la
+// respuesta COMPLETA del modelo, asi que la clave cubre todo lo que la
+// determina: historial completo (no solo el ultimo user msg), max_tokens,
+// senal agentica, pin y deny efectivos. Extraida para que los tests
+// blancos la reconstruyan sin duplicar el formato.
+func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string) string {
+	keyMsgs, _ := json.Marshal(req.Messages)
+	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01pin=%s\x01deny=%s",
+		keyMsgs, effectiveOutTokens(req), hasTools, pinTier, strings.Join(deny, ","))
+	return cacheKey(req.Model, "", cacheText)
+}
+
 // estimateTokens ~ len/4, suficiente para presupuesto y ventana en MVP.
 func estimateTokens(text string) int {
 	n := len(text) / 4
@@ -721,14 +733,40 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Cache exacta: mismo modelo+senal+senal agentica ahorra quota free.
-	// Las herramientas entran en la clave: el mismo prompt con y sin tools
-	// rutea distinto y no debe compartir cache.
-	cacheText := signal
-	if hasTools {
-		cacheText += "\x01tools"
+	// Veto y pin SE LEEN ANTES del cache: la respuesta cacheada depende
+	// del ruteo que ellos fijan, y la validacion de input no debe
+	// depender de la suerte del cache (con hit, un deny malformado
+	// pasaba sin 400 porque el parse estaba despues del hit).
+	deny, denyErr := policy.ParseDeny(firstNonEmpty(r.Header.Get("X-Autotier-Deny"), req.Deny, strings.Join(s.cfg.Deny, ",")))
+	if denyErr != nil {
+		http.Error(w, denyErr.Error(), http.StatusBadRequest)
+		return
 	}
-	key := cacheKey(req.Model, "", cacheText)
+	pin := firstNonEmpty(r.Header.Get("X-Autotier-Pin"), req.Pin)
+	pinTier := ""
+	if pin != "" {
+		p, ok := policy.NormalizeTier(pin)
+		if !ok {
+			http.Error(w, "pin desconocido: "+pin, http.StatusBadRequest)
+			return
+		}
+		for _, d := range deny {
+			if d == p {
+				http.Error(w, fmt.Sprintf("pin %s esta en deny %v", p, deny), http.StatusBadRequest)
+				return
+			}
+		}
+		pinTier = p
+	}
+
+	// Cache exacta: la clave cubre TODO lo que determina la respuesta
+	// guardada. Antes solo entraban system + ultimo mensaje de usuario
+	// (#24 la diseno para el ruteo; despues el cache paso a guardar la
+	// respuesta entera del modelo): dos sesiones con el mismo "ok"
+	// final compartian el texto generado para la otra (CWE-200), y el
+	// pin/deny ni entraba en la clave - un pin=frontier podia servir la
+	// respuesta ruteada al tier barato en silencio.
+	key := chatCacheKey(req, hasTools, pinTier, deny)
 	s.mu.Lock()
 	if hit, ok := s.cache[key]; ok {
 		hitResp := hit.resp
@@ -760,30 +798,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if estOut <= 0 {
 		estOut = 512
 	}
-	// Veto: flag global + request (campo deny o header X-Autotier-Deny).
-	deny, denyErr := policy.ParseDeny(firstNonEmpty(r.Header.Get("X-Autotier-Deny"), req.Deny, strings.Join(s.cfg.Deny, ",")))
-	if denyErr != nil {
-		http.Error(w, denyErr.Error(), http.StatusBadRequest)
-		return
-	}
-	// Pin: tier forzado por el usuario (campo pin o header X-Autotier-Pin).
-	pin := firstNonEmpty(r.Header.Get("X-Autotier-Pin"), req.Pin)
+	// deny/pin ya estan validados antes del cache (arriba); aca solo se
+	// fija el routing con ellos.
 	decider := ""
 	tier := ""
 	var dec policy.Decision
-	if pin != "" {
-		p, ok := policy.NormalizeTier(pin)
-		if !ok {
-			http.Error(w, "pin desconocido: "+pin, http.StatusBadRequest)
-			return
-		}
-		for _, d := range deny {
-			if d == p {
-				http.Error(w, fmt.Sprintf("pin %s esta en deny %v", p, deny), http.StatusBadRequest)
-				return
-			}
-		}
-		tier, decider = p, "pin"
+	if pinTier != "" {
+		tier, decider = pinTier, "pin"
 		dec = policy.Decide(complexity, domain, s.cfg.Mode, s.cfg.MinTier, s.cfg.MaxCostUSD, estIn, estOut)
 		dec.Tier = tier
 	} else {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,8 +47,12 @@ func TestCacheHitStillWorksWithEntries(t *testing.T) {
 	if rec2.Code != 200 {
 		t.Fatalf("segunda pasada fallo: code=%d", rec2.Code)
 	}
+	var parsed chatRequest
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatalf("body invalido: %v", err)
+	}
 	s.mu.Lock()
-	_, ok := s.cache[cacheKey("auto", "", "cacheame esto")]
+	_, ok := s.cache[chatCacheKey(parsed, false, "", nil)]
 	s.mu.Unlock()
 	if !ok {
 		t.Fatalf("la entrada de cache no quedo registrada")
