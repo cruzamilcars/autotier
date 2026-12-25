@@ -646,13 +646,42 @@ func cacheKey(model, agent, text string) string {
 // chatCacheKey: clave del cache de respuestas. El cache guarda la
 // respuesta COMPLETA del modelo, asi que la clave cubre todo lo que la
 // determina: historial completo (no solo el ultimo user msg), max_tokens,
-// senal agentica, pin y deny efectivos. Extraida para que los tests
-// blancos la reconstruyan sin duplicar el formato.
-func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string) string {
+// senal agentica, pin y deny efectivos (#33), y ahora tambien lo que
+// decide el PAYLOAD y el cascade:
+//   - schema crudo de tools/tool_choice/response_format/reasoning_effort:
+//     dos requests con los mismos mensajes pero distintas herramientas
+//     comparten historial, NO respuesta - servir los tool_calls cacheados
+//     de otro schema hace ejecutar al cliente una funcion que no tiene.
+//   - tests_failed: el gate lo trata como fallo siempre, asi que un
+//     reintento del harness re-ejecuta el cascade y escala de tier. Sin
+//     el campo en la clave el hit devolvia la MISMA respuesta fallida
+//     (nunca escalada) y encima la marcaba como pass: el mecanismo de
+//     reintento quedaba anulado en silencio.
+//   - force-fail (X-Autotier-Force): la senal de demo degradaba la
+//     respuesta y la cacheaba bajo la clave normal - el siguiente request
+//     identico recibia el texto pobre con X-Autotier-Cached: true.
+//
+// Los campos crudos viajan tal cual (distinta forma JSON = distinta
+// clave): el falso miss cuesta una llamada upstream de mas, mientras que
+// el falso hit sirve la respuesta de otro request. Extraida para que los
+// tests blancos la reconstruyan sin duplicar el formato.
+func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string, forceFail bool) string {
 	keyMsgs, _ := json.Marshal(req.Messages)
-	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01pin=%s\x01deny=%s",
-		keyMsgs, effectiveOutTokens(req), hasTools, pinTier, strings.Join(deny, ","))
+	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s",
+		keyMsgs, effectiveOutTokens(req), hasTools,
+		rawField(req.Tools), rawField(req.ToolChoice), rawField(req.ResponseFormat),
+		rawField(req.ReasoningEffort), req.TestsFailed, forceFail,
+		pinTier, strings.Join(deny, ","))
 	return cacheKey(req.Model, "", cacheText)
+}
+
+// rawField: JSON crudo del request para la clave. Ausente -> "" (con %s
+// un RawMessage nil imprimiria "<nil>" y colisionaria con el literal).
+func rawField(b json.RawMessage) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return string(b)
 }
 
 // estimateTokens ~ len/4, suficiente para presupuesto y ventana en MVP.
@@ -766,7 +795,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// final compartian el texto generado para la otra (CWE-200), y el
 	// pin/deny ni entraba en la clave - un pin=frontier podia servir la
 	// respuesta ruteada al tier barato en silencio.
-	key := chatCacheKey(req, hasTools, pinTier, deny)
+	key := chatCacheKey(req, hasTools, pinTier, deny, forceFail)
 	s.mu.Lock()
 	if hit, ok := s.cache[key]; ok {
 		hitResp := hit.resp
