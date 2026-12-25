@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased (cache: clave completa)
+
+- **La clave del cache seguia incompleta** — #33 sumó historial, pin y
+  deny, pero cuatro campos que cambian la respuesta no entraban: el
+  schema crudo de `tools` / `tool_choice` / `response_format` /
+  `reasoning_effort`, la senal `tests_failed` y la cabecera
+  `X-Autotier-Force: fail-first` (solo estaba el bool "hay tools").
+  - Mismos mensajes con **herramientas distintas** = misma clave: el
+    cliente recibia los `tool_calls` cacheados de OTRO esquema y
+    ejecutaba una funcion que nunca declaro.
+  - `tests_failed` hace fallar el gate siempre, asi que el reintento
+    del harness debe re-ejecutar y escalar de tier. Sin el campo en la
+    clave, el hit devolvia la MISMA respuesta fallida (nunca escalada)
+    marcada como `pass`: el mecanismo de reintento quedaba anulado en
+    silencio por el cache.
+  - `X-Autotier-Force: fail-first` (demo de cascade) degradaba la
+    respuesta y la cacheaba bajo la clave normal: el siguiente request
+    identico recibia el texto pobre con `X-Autotier-Cached: true`.
+- Los campos crudos viajan tal cual a la clave (distinta forma JSON =
+  distinta clave): el falso miss cuesta una llamada upstream de mas,
+  mientras que el falso hit sirve la respuesta de otro request.
+- 4 tests nuevos (`TestCacheKeyCoversToolsSchema` / `TestsFailed` /
+  `ForceFail` / `PayloadFields`), verificados en rojo contra la clave
+  anterior y en verde con el fix; los controles confirman que el cache
+  sigue cacheando.
+
 ## Unreleased (seguridad: limite de body + backpressure)
 
 - Bodies >4 MiB responden **413** en los 4 paths en vez de truncarse en

@@ -52,7 +52,7 @@ func TestCacheHitStillWorksWithEntries(t *testing.T) {
 		t.Fatalf("body invalido: %v", err)
 	}
 	s.mu.Lock()
-	_, ok := s.cache[chatCacheKey(parsed, false, "", nil)]
+	_, ok := s.cache[chatCacheKey(parsed, false, "", nil, false)]
 	s.mu.Unlock()
 	if !ok {
 		t.Fatalf("la entrada de cache no quedo registrada")
