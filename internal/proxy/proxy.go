@@ -849,7 +849,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(err.Error(), "no healthy provider") {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 		} else {
-			http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
+			// publicError reduce los errores de upstream a su forma
+			// segura (CWE-209): sin URL interna ni cuerpo del proveedor.
+			http.Error(w, publicError(err), http.StatusBadGateway)
 		}
 		return
 	}
@@ -997,12 +999,13 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 	}
 	resp, err := client.Do(upReq)
 	if err != nil {
-		return execResult{}, err
+		// Err de transporte: trae la URL interna del upstream (CWE-209).
+		return execResult{}, newUpstreamError(0, err.Error())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		return execResult{}, fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
+		return execResult{}, newUpstreamError(resp.StatusCode, truncate(string(rb), 300))
 	}
 	var acc strings.Builder
 	finish := ""
@@ -1072,12 +1075,13 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 	}
 	resp, err := client.Do(upReq)
 	if err != nil {
-		return execResult{}, err
+		// Err de transporte: trae la URL interna del upstream (CWE-209).
+		return execResult{}, newUpstreamError(0, err.Error())
 	}
 	defer resp.Body.Close()
 	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode >= 300 {
-		return execResult{}, fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(rb), 300))
+		return execResult{}, newUpstreamError(resp.StatusCode, truncate(string(rb), 300))
 	}
 	// Intenta forma OpenAI; si no, devuelve texto crudo.
 	var parsed chatResponse

@@ -389,7 +389,10 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 		if strings.Contains(err.Error(), "no healthy") || strings.Contains(err.Error(), "upstream") {
 			code = http.StatusBadGateway
 		}
-		http.Error(w, err.Error(), code)
+		// publicError reduce los errores de upstream a su forma segura
+		// (CWE-209): sin URL interna ni cuerpo del proveedor. El resto
+		// (registry, deny, policy) son mensajes propios y pasan tal cual.
+		http.Error(w, publicError(err), code)
 		return
 	}
 	out := chatResponse{ID: "chatcmpl-autotier-agent", Object: "chat.completion"}
