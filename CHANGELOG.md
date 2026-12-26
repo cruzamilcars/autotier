@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased (seguridad: /readyz sin fuga de topologia ni amplificacion)
+
+- **CWE-209 en un endpoint sin auth** — `handleReadyz` devolvia
+  `err.Error()` de `client.Get` en el campo `error`: el `*url.Error` trae
+  la URL interna completa (`Get "http://10.0.0.5:11434/models": dial tcp
+  10.0.0.5:11434: ...`), con host, puerto y -si el operador los embebe-
+  credenciales. `/readyz` esta **exenta de auth** (los probes no llevan
+  secretos), asi que cualquier caller que alcance el puerto leia la
+  topologia de red del operador. Es el mismo criterio que `publicError`
+  aplicado a los paths de chat (#34), que no llego aca.
+  - Ahora el cuerpo solo lleva el veredicto: `unreachable` /
+    `unhealthy` + `upstream_status` (5xx), sin detalle de transporte.
+- **CWE-770: amplificacion saliente desde un endpoint exento** — al estar
+  fuera de auth, rate limit y techo de concurrencia, **cada** probe abria
+  una conexion nueva al upstream (timeout 2 s): un flood sin key era un
+  amplificador 1→N contra el upstream y churn de sockets/fds locales.
+  - **Cooldown + single-flight** (`readyzProbeTTL` = 2 s): el ultimo
+    veredicto sirve sin volver a salir y el lock se sostiene durante el
+    probe, asi que los probes concurrentes esperan en vez de abrir cada
+    uno su conexion. **Un outbound por ventana**, no uno por request; el
+    recovery del upstream se refleja con 2 s de retraso maximo.
+  - Drenado del body antes de cerrar: la conexion al upstream queda
+    reutilizable en vez de abrirse un socket por probe.
+  - `cache_entries` ahora se lee con el mutex del cache (antes era una
+    lectura cruda del map concurrente con los writers).
+- 2 tests nuevos: `TestReadyzNoLeakUpstreamURL` (rojo con el handler
+  anterior: el cuerpo traia `127.0.0.1` y `dial tcp`) y
+  `TestReadyzCooldownCapsOutboundProbes` (rojo: 10 probes = 10
+  outbounds; verde = 1, y 2o outbound tras vencer la ventana).
+
 ## Unreleased (cache: clave completa)
 
 - **La clave del cache seguia incompleta** — #33 sumó historial, pin y
