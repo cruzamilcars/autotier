@@ -238,6 +238,13 @@ type Server struct {
 	// devuelve al terminar; select sin bloqueo para rechazar al lleno.
 	inflight chan struct{}
 	metrics  gatewayMetrics
+	// readyz: veredicto cacheado del probe al upstream + ventana. El
+	// endpoint esta exento de auth/rate-limit/techo, asi que sin esto un
+	// flood sin key abria una conexion saliente por request (CWE-770) y
+	// el err de transporte filtraba la URL interna (CWE-209). Ver readyz.go.
+	readyzMu sync.Mutex
+	readyzAt time.Time
+	readyzV  readyzVerdict
 }
 
 // cacheEntry: el cache de routing se guarda con timestamp para poder
