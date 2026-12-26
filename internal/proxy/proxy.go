@@ -103,6 +103,18 @@ type chatRequest struct {
 	ToolChoice      json.RawMessage `json:"tool_choice,omitempty"`
 	ReasoningEffort json.RawMessage `json:"reasoning_effort,omitempty"`
 	ResponseFormat  json.RawMessage `json:"response_format,omitempty"`
+	// Muestreo y control: el cliente los pide y el upstream los aplica.
+	// Crudos (RawMessage) para distinguir ausente de 0/null y conservar la
+	// forma exacta en la clave del cache: sin estos campos el gateway
+	// descartaba temperature=0 (el determinismo que exigen evals, tests de
+	// regresion y harnesses de CI), top_p, seed, stop y penalties en los
+	// tres wire formats.
+	Temperature      json.RawMessage `json:"temperature,omitempty"`
+	TopP             json.RawMessage `json:"top_p,omitempty"`
+	Seed             json.RawMessage `json:"seed,omitempty"`
+	Stop             json.RawMessage `json:"stop,omitempty"`
+	PresencePenalty  json.RawMessage `json:"presence_penalty,omitempty"`
+	FrequencyPenalty json.RawMessage `json:"frequency_penalty,omitempty"`
 }
 
 // execResult es la salida del cascade: texto para el cliente, los
@@ -218,6 +230,28 @@ func upstreamPayload(model, prompt string, outTokens int, stream bool, fwd *chat
 	}
 	if len(fwd.ReasoningEffort) > 0 {
 		payload["reasoning_effort"] = fwd.ReasoningEffort
+	}
+	// Muestreo/control reenviado tal cual (crudo): ausente -> no se setea
+	// y el upstream usa su default; presente, aunque sea 0 o null, viaja
+	// igual - temperature=0 es determinismo, no "sin valor". Un tipo
+	// numerico con omitempty habria borrado el 0.
+	if len(fwd.Temperature) > 0 {
+		payload["temperature"] = fwd.Temperature
+	}
+	if len(fwd.TopP) > 0 {
+		payload["top_p"] = fwd.TopP
+	}
+	if len(fwd.Seed) > 0 {
+		payload["seed"] = fwd.Seed
+	}
+	if len(fwd.Stop) > 0 {
+		payload["stop"] = fwd.Stop
+	}
+	if len(fwd.PresencePenalty) > 0 {
+		payload["presence_penalty"] = fwd.PresencePenalty
+	}
+	if len(fwd.FrequencyPenalty) > 0 {
+		payload["frequency_penalty"] = fwd.FrequencyPenalty
 	}
 	return payload
 }
@@ -718,6 +752,10 @@ func cacheKey(model, agent, text string) string {
 //   - force-fail (X-Autotier-Force): la senal de demo degradaba la
 //     respuesta y la cacheaba bajo la clave normal - el siguiente request
 //     identico recibia el texto pobre con X-Autotier-Cached: true.
+//   - muestreo (temperature/top_p/seed/stop/penalties): la respuesta del
+//     modelo depende de ellos; sin el campo en la clave un hit servia la
+//     respuesta de temperature=1 a un request de temperature=0 (el
+//     determinismo que pide el cliente quedaba anulado en silencio).
 //
 // Los campos crudos viajan tal cual (distinta forma JSON = distinta
 // clave): el falso miss cuesta una llamada upstream de mas, mientras que
@@ -725,11 +763,13 @@ func cacheKey(model, agent, text string) string {
 // tests blancos la reconstruyan sin duplicar el formato.
 func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string, forceFail bool) string {
 	keyMsgs, _ := json.Marshal(req.Messages)
-	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s",
+	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s",
 		keyMsgs, effectiveOutTokens(req), hasTools,
 		rawField(req.Tools), rawField(req.ToolChoice), rawField(req.ResponseFormat),
 		rawField(req.ReasoningEffort), req.TestsFailed, forceFail,
-		pinTier, strings.Join(deny, ","))
+		pinTier, strings.Join(deny, ","),
+		rawField(req.Temperature), rawField(req.TopP), rawField(req.Seed),
+		rawField(req.Stop), rawField(req.PresencePenalty), rawField(req.FrequencyPenalty))
 	return cacheKey(req.Model, "", cacheText)
 }
 
@@ -1242,7 +1282,7 @@ func (s *Server) handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	// X-Autotier-Pin/Deny ya funcionaban por copia de r.Header.
 	// La senal agentica (HasTools/tools) tambien viaja: sin ella el loop
 	// con herramientas ruteaba como prompt simple tras el reenvio.
-	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed, HasTools: flat.HasTools, Tools: flat.Tools, ToolChoice: flat.ToolChoice})
+	sub, _ := json.Marshal(chatRequest{Model: flat.Model, Messages: flat.Messages, MaxTokens: flat.MaxTokens, Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny, TestsFailed: flat.TestsFailed, HasTools: flat.HasTools, Tools: flat.Tools, ToolChoice: flat.ToolChoice, Temperature: flat.Temperature, TopP: flat.TopP, Stop: flat.Stop})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header
 	rec := &captureWriter{header: http.Header{}}

@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased (compatibilidad: muestreo del cliente reenviado al upstream)
+
+- **Los tres wire formats descartaban todo parametro de muestreo**:
+  `temperature`, `top_p`, `seed`, `stop` y `presence/frequency_penalty`
+  nunca llegaban al upstream - el modelo respondia con su default
+  **en silencio**. Un harness que pedia `temperature:0` (el determinismo
+  de evals, tests de regresion y CI) recibia texto aleatorio con
+  `X-Autotier-Cached: true` al reintentar; `stop_sequences` de
+  `/v1/messages` ni se traducia. Ahora: campos crudos
+  (`json.RawMessage`, ausente vs 0/null distinguidos - un `*float64` con
+  `omitempty` habria borrado el 0) en `chatRequest`, reenviados en
+  `upstreamPayload`, leidos por `flattenAnthropic` (traduce
+  `stop_sequences` -> `stop`; `top_k` no existe en el wire OpenAI del
+  upstream y un parametro desconocido romperia el request: se descarta,
+  documentado) y `flattenResponses` (`temperature` 0-2 y `top_p` 0-1
+  existen en create response, verificado en la referencia oficial), y
+  ampliadas las whitelists de los sub-requests de `handleAnthropic` y
+  `handleResponses` - ahi se caian los campos aunque el flatten los
+  leyera.
+- **La clave del cache no cubria el muestreo**: dos requests con el
+  mismo historial pero distinta temperatura compartian la respuesta
+  (falso hit: el determinismo pedido se anulaba en silencio). Los 6
+  campos entran en `chatCacheKey` en crudo, igual que
+  tools/response_format (#33, #35).
+- 7 tests nuevos (`TestUpstreamReceivesSamplingParams`,
+  `TestAbsentSamplingParamsNotForwarded`, `TestCacheSplitsBySamplingParams`,
+  `TestAnthropicSamplingReachesUpstream`, `TestResponsesSamplingReachesUpstream`,
+  `TestFlattenAnthropicMapsSampling`, `TestChatCacheKeyCoversSampling`),
+  verificados en rojo en las 3 capas: sin el reenvio en `upstreamPayload`
+  (3 tests FALLAN: el upstream no recibia `temperature`), sin el segmento
+  en la clave (hit falso: `temperature=0` y `1` compartian cache) y sin
+  los campos en las whitelists (anthropic/responses se los tragaban).
+- Frontera conocida: la via de agentes (`agent.go`) sigue construyendo
+  su `chatRequest` propio con solo `tests_failed` y cachea por
+  `model+agent+prompt`; el muestreo del cliente no fluye ahi (como
+  antes, sin regresion).
+
 ## Unreleased (compatibilidad: historial multi-turno al upstream)
 
 - **El payload del upstream solo llevaba UN user message** (el ultimo texto
