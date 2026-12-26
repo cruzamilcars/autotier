@@ -123,10 +123,14 @@ func flattenResponses(body []byte) (chatRequest, error) {
 		ToolChoice      json.RawMessage `json:"tool_choice"`
 		// Extensiones autotier (paridad con los otros paths; no existen en
 		// la API oficial pero los harnesses internos ya las mandan).
-		Agent       string          `json:"agent,omitempty"`
-		Pin         string          `json:"pin,omitempty"`
-		Deny        string          `json:"deny,omitempty"`
-		TestsFailed bool            `json:"tests_failed,omitempty"`
+		Agent       string `json:"agent,omitempty"`
+		Pin         string `json:"pin,omitempty"`
+		Deny        string `json:"deny,omitempty"`
+		TestsFailed bool   `json:"tests_failed,omitempty"`
+		// Muestreo (dialecto Responses): temperature (0-2) y top_p (0-1)
+		// existen en create response segun la referencia oficial.
+		Temperature json.RawMessage `json:"temperature,omitempty"`
+		TopP        json.RawMessage `json:"top_p,omitempty"`
 		Input       json.RawMessage `json:"input"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
@@ -139,8 +143,10 @@ func flattenResponses(body []byte) (chatRequest, error) {
 		HasTools: nonEmptyArray(in.Tools),
 		// Traducidos al dialecto OpenAI (upstream /chat/completions): el
 		// campo existia pero este flatten nunca lo llenaba.
-		Tools:      responsesToolsToOpenAI(in.Tools),
-		ToolChoice: responsesToolChoiceToOpenAI(in.ToolChoice),
+		Tools:       responsesToolsToOpenAI(in.Tools),
+		ToolChoice:  responsesToolChoiceToOpenAI(in.ToolChoice),
+		Temperature: in.Temperature,
+		TopP:        in.TopP,
 	}
 
 	// instructions: string o bloques {text} (input_text). Van al principio
@@ -288,6 +294,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		Agent: flat.Agent, Pin: flat.Pin, Deny: flat.Deny,
 		TestsFailed: flat.TestsFailed, HasTools: flat.HasTools,
 		Tools: flat.Tools, ToolChoice: flat.ToolChoice,
+		Temperature: flat.Temperature, TopP: flat.TopP,
 	})
 	r2, _ := http.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(sub))
 	r2.Header = r.Header

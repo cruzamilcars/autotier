@@ -96,7 +96,13 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		Tools      json.RawMessage `json:"tools,omitempty"`
 		Thinking   json.RawMessage `json:"thinking,omitempty"`
 		ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
-		Messages   []struct {
+		// Muestreo (dialecto Anthropic). top_k no tiene equivalente en el
+		// wire OpenAI del upstream y un parametro desconocido romperia el
+		// request: se descarta, como antes, documentado aca.
+		Temperature   json.RawMessage `json:"temperature,omitempty"`
+		TopP          json.RawMessage `json:"top_p,omitempty"`
+		StopSequences json.RawMessage `json:"stop_sequences,omitempty"`
+		Messages      []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
@@ -114,6 +120,11 @@ func flattenAnthropic(body []byte) (chatRequest, error) {
 		// leian un campo que este flatten nunca llenaba).
 		Tools:      anthropicToolsToOpenAI(in.Tools),
 		ToolChoice: anthropicToolChoiceToOpenAI(in.ToolChoice),
+		// Muestreo: stop_sequences -> stop (mismo significado, dialecto
+		// distinto); temperature/top_p pasan tal cual.
+		Temperature: in.Temperature,
+		TopP:        in.TopP,
+		Stop:        in.StopSequences,
 	}
 	anyImage := false
 	anyTools := nonEmptyArray(in.Tools)
