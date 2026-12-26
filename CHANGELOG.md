@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased (compatibilidad: historial multi-turno al upstream)
+
+- **El payload del upstream solo llevaba UN user message** (el ultimo texto
+  de usuario): el system prompt, los turnos anteriores y los resultados de
+  herramientas nunca llegaban al modelo. Un harness multi-turno (Cursor
+  chat, Claude Code, Codex CLI) perdia la conversacion a mitad de sesion
+  ("sigue?" se respondia a ciegas) y en la via OpenAI el system del cliente
+  se ignoraba en todo request. Ahora `upstreamMessages` reenvia el
+  historial completo (rol + texto + `tool_call_id`/`tool_calls`, sin el
+  campo interno `has_tools`), conservando el par assistant<->tool que los
+  upstreams estrictos exigen; los mensajes sin texto y sin tool_calls se
+  omiten. La via de agentes (prompt ya acumulado, sin Messages) mantiene
+  el single-message de antes.
+- **`estIn` cuenta lo que se envia** - system + historial + tools, en
+  paridad con `/v1/messages/count_tokens` que ya estimaba sobre todo el
+  historial: antes el costo reportado y el techo `max-cost` se calculaban
+  sobre el ultimo turno, asi que en sesiones largas el presupuesto no
+  mordia. La clasificacion/routing sigue usando solo la senal (system +
+  ultimo turno): cero cambio de tier ni de costo en prompts identicos de
+  un solo turno (el floor del estimador absorbe la diferencia).
+- 4 tests nuevos (`TestUpstreamReceivesFullConversation`,
+  `TestUpstreamKeepsToolLoopHistory`, `TestPromptTokensCoversHistory`,
+  `TestSingleTurnPromptTokensUnchanged`), verificados en rojo contra el
+  payload anterior (el upstream recibia 1 solo mensaje y
+  `prompt_tokens=8` ignorando el historial) y en verde con el fix.
+
 ## Unreleased (seguridad: /readyz sin fuga de topologia ni amplificacion)
 
 - **CWE-209 en un endpoint sin auth** — `handleReadyz` devolvia
