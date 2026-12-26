@@ -157,6 +157,42 @@ func toolCallID(tc toolCall, i int) string {
 	return fmt.Sprintf("call_autotier_%d", i)
 }
 
+// upstreamMessages arma el array "messages" del upstream. El historial
+// COMPLETO de la conversacion viaja tal cual (rol + texto + tool_call_id/
+// tool_calls): antes iba un solo user message con el ultimo texto de
+// usuario, asi que el system prompt, los turnos anteriores y el resultado
+// de las herramientas nunca llegaban al modelo - un harness multi-turno
+// (Cursor chat, Claude Code, Codex CLI) preguntaba "sigue?" y el modelo
+// respondia a ciegas. Sin mensajes (via de agentes: prompt ya acumulado),
+// un solo user message como antes. El campo interno has_tools no viaja.
+func upstreamMessages(prompt string, fwd *chatRequest) []map[string]any {
+	if fwd != nil && len(fwd.Messages) > 0 {
+		out := make([]map[string]any, 0, len(fwd.Messages))
+		for _, m := range fwd.Messages {
+			// Sin texto y sin tool_calls no aporta nada al modelo (y los
+			// upstreams estrictos rechazan content vacio sin tool_calls).
+			if m.Content == "" && len(m.ToolCalls) == 0 && m.Role != "tool" {
+				continue
+			}
+			entry := map[string]any{"role": m.Role}
+			if !(m.Content == "" && len(m.ToolCalls) > 0) {
+				entry["content"] = m.Content
+			}
+			if m.ToolCallID != "" {
+				entry["tool_call_id"] = m.ToolCallID
+			}
+			if len(m.ToolCalls) > 0 {
+				entry["tool_calls"] = m.ToolCalls
+			}
+			out = append(out, entry)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return []map[string]any{{"role": "user", "content": prompt}}
+}
+
 // upstreamPayload arma el body de /chat/completions del upstream. Los
 // campos agentic del cliente (tools, tool_choice, response_format,
 // reasoning_effort) viajan SOLO si el cliente los trajo: son json.RawMessage
@@ -166,7 +202,7 @@ func upstreamPayload(model, prompt string, outTokens int, stream bool, fwd *chat
 		"model":      model,
 		"max_tokens": outTokens,
 		"stream":     stream,
-		"messages":   []map[string]string{{"role": "user", "content": prompt}},
+		"messages":   upstreamMessages(prompt, fwd),
 	}
 	if fwd == nil {
 		return payload
@@ -602,6 +638,21 @@ func firstNonEmpty(vs ...string) string {
 	return ""
 }
 
+// fullHistoryText: todo el texto que se enviara al upstream (system +
+// historial completo), para que el estimado de tokens cubra lo realmente
+// enviado. Paridad con /v1/messages/count_tokens, que ya contaba todo el
+// historial mientras el presupuesto del chat solo miraba el ultimo turno:
+// en sesiones largas estIn subestimaba costo y el techo max-cost no
+// mordia.
+func fullHistoryText(ms []chatMessage) string {
+	var sb strings.Builder
+	for _, m := range ms {
+		sb.WriteString(m.Content)
+		sb.WriteString("\n")
+	}
+	return sb.String()
+}
+
 func lastUserText(ms []chatMessage) string {
 	// Salta mensajes vacios: en un agentic loop el ultimo "user" suele ser
 	// solo un tool_result (sin texto tras aplanar), y la tarea real esta en
@@ -829,7 +880,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	domain := classifier.DetectDomain(signal)
 	complexity := classifier.ScoreFull(signal, false, hasImage, hasTools, len(req.Messages))
 
-	estIn := estimateTokens(signal)
+	// estIn cuenta lo que realmente se envia: system + historial completo
+	// + tools (paridad con count_tokens y con el costo upstream real);
+	// signal sigue alimentando solo la clasificacion/routing.
+	estIn := estimateTokens(fullHistoryText(req.Messages))
+	if nonEmptyArray(req.Tools) {
+		estIn += estimateTokens(string(req.Tools))
+	}
 	estOut := effectiveOutTokens(req)
 	if estOut <= 0 {
 		estOut = 512
