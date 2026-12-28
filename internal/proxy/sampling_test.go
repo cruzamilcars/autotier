@@ -44,7 +44,7 @@ func TestUpstreamReceivesSamplingParams(t *testing.T) {
 	defer upstream.Close()
 
 	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
-	rec := postChat(t, s, bodyDeChat(`"temperature":0,"top_p":0.5,"seed":7,"stop":["FIN"],"presence_penalty":0.25,"frequency_penalty":-0.5`))
+	rec := postChat(t, s, bodyDeChat(`"temperature":0,"top_p":0.5,"seed":7,"stop":["FIN"],"presence_penalty":0.25,"frequency_penalty":-0.5,"user":"end-user-42","parallel_tool_calls":false,"logprobs":true,"top_logprobs":5`))
 	if rec.Code != 200 {
 		t.Fatalf("request fallo: code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -55,6 +55,10 @@ func TestUpstreamReceivesSamplingParams(t *testing.T) {
 		`"stop":["FIN"]`,
 		`"presence_penalty":0.25`,
 		`"frequency_penalty":-0.5`,
+		`"user":"end-user-42"`,
+		`"parallel_tool_calls":false`,
+		`"logprobs":true`,
+		`"top_logprobs":5`,
 	} {
 		if !strings.Contains(string(gotBody), want) {
 			t.Fatalf("el upstream no recibio %s: %s", want, gotBody)
@@ -77,6 +81,7 @@ func TestAbsentSamplingParamsNotForwarded(t *testing.T) {
 	for _, absent := range []string{
 		`"temperature"`, `"top_p"`, `"seed"`, `"stop"`,
 		`"presence_penalty"`, `"frequency_penalty"`,
+		`"user":"`, `"parallel_tool_calls"`, `"logprobs"`, `"top_logprobs"`,
 	} {
 		if strings.Contains(string(gotBody), absent) {
 			t.Fatalf("el upstream recibio %s sin que el cliente lo pidiera: %s", absent, gotBody)
@@ -220,6 +225,10 @@ func TestChatCacheKeyCoversSampling(t *testing.T) {
 		"stop":          func(r *chatRequest) { r.Stop = json.RawMessage(`["A"]`) },
 		"presence":      func(r *chatRequest) { r.PresencePenalty = json.RawMessage("0.25") },
 		"frequency":     func(r *chatRequest) { r.FrequencyPenalty = json.RawMessage("-0.5") },
+		"user":          func(r *chatRequest) { r.User = json.RawMessage(`"u-42"`) },
+		"parallel_tc":   func(r *chatRequest) { r.ParallelToolCalls = json.RawMessage("false") },
+		"logprobs":      func(r *chatRequest) { r.Logprobs = json.RawMessage("true") },
+		"top_logprobs":  func(r *chatRequest) { r.TopLogprobs = json.RawMessage("5") },
 	}
 	for name, mut := range cases {
 		if with(mut) == k {
