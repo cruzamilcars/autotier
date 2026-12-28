@@ -53,7 +53,11 @@ type AgentResult struct {
 	LatencyMs      float64
 	Decider        string
 	Text           string
-	Subs           []SubCall
+	// Tokens reportados (reales si el upstream los mando, estimados si no);
+	// el handler los copia a out.Usage sin recalcular.
+	PromptTokens     int
+	CompletionTokens int
+	Subs             []SubCall
 }
 
 // execute corre el cascade barato-primero para un prompt ya resuelto.
@@ -300,12 +304,20 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 
 	models := catalog.Default()
 	final := catalog.ByID(models, finalTier)
+	// Uso REAL cuando el upstream lo mando (paridad con handleChat #39):
+	// el costo, el ahorro y el registro del agente se calculan con los
+	// numeros que aqui queden; estimaciones solo como fallback (mock,
+	// upstream sin usage).
+	inT := estIn
 	outT := estimateTokens(execRes.Text)
+	if execRes.PromptTokens > 0 || execRes.CompletionTokens > 0 {
+		inT, outT = execRes.PromptTokens, execRes.CompletionTokens
+	}
 	cost := 0.0
 	if final != nil {
-		cost = catalog.CostFor(*final, estIn, outT)
+		cost = catalog.CostFor(*final, inT, outT)
 	}
-	frontier := catalog.FrontierCost(estIn, outT)
+	frontier := catalog.FrontierCost(inT, outT)
 	savings := 0.0
 	if frontier > 0 {
 		savings = 100 * (frontier - cost) / frontier
@@ -315,7 +327,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	s.appendRecord(store.Record{
 		Tier: finalTier, Provider: prov.Provider, Model: prov.Model,
 		Domain: domain, Mode: string(mode),
-		InTokens: estIn, OutTokens: outT, CostUSD: cost,
+		InTokens: inT, OutTokens: outT, CostUSD: cost,
 		LatencyMs:   float64(latency.Milliseconds()),
 		Escalations: esc, QualityPass: qpass,
 		Agent: a.Name, Parent: o.Parent, Decider: decider,
@@ -349,6 +361,8 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	res.LatencyMs = float64(latency.Milliseconds())
 	res.Decider = decider
 	res.Text = execRes.Text
+	res.PromptTokens = inT
+	res.CompletionTokens = outT
 	return res, nil
 }
 
@@ -399,8 +413,15 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 	out.Created = time.Now().Unix()
 	out.Model = res.Model
 	out.Choices = []chatChoice{{Index: 0, Message: chatMessage{Role: "assistant", Content: res.Text}, FinishReason: "stop"}}
-	out.Usage.PromptTokens = estimateTokens(prompt + res.Text)
-	out.Usage.CompletionTokens = estimateTokens(res.Text)
+	// Uso real cuando el upstream lo mando (paridad con handleChat #39);
+	// estimaciones solo como fallback (mock, upstream sin usage).
+	if res.PromptTokens > 0 || res.CompletionTokens > 0 {
+		out.Usage.PromptTokens = res.PromptTokens
+		out.Usage.CompletionTokens = res.CompletionTokens
+	} else {
+		out.Usage.PromptTokens = estimateTokens(prompt + res.Text)
+		out.Usage.CompletionTokens = estimateTokens(res.Text)
+	}
 	out.Usage.TotalTokens = out.Usage.PromptTokens + out.Usage.CompletionTokens
 	out.Router.Tier = res.Tier
 	out.Router.Provider = res.Provider

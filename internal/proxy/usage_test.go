@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cruzamilcars/autotier/internal/agents"
 )
 
 const usageLongText = "respuesta suficientemente larga para pasar el quality gate del cascade sin escaladas"
@@ -153,5 +155,36 @@ func TestCacheHitStreamEmitsStoredUsage(t *testing.T) {
 	if !strings.Contains(second.Body.String(), `"prompt_tokens":111`) ||
 		!strings.Contains(second.Body.String(), `"completion_tokens":22`) {
 		t.Fatalf("el cache hit no sirve el usage real guardado (111/22): %s", second.Body.String())
+	}
+}
+
+// TestAgentUsageRealFromUpstream: la via de agentes usa el conteo real del
+// upstream (paridad con handleChat desde #39); antes reportaba
+// estimateTokens(prompt+respuesta) incluso con usage disponible — el costo,
+// el ahorro y el registro del agente se calculaban sobre estimaciones.
+func TestAgentUsageRealFromUpstream(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"up","object":"chat.completion","choices":[{"index":0,` +
+			`"message":{"role":"assistant","content":"` + usageLongText + `"},"finish_reason":"stop"}],` +
+			`"usage":{"prompt_tokens":111,"completion_tokens":22,"total_tokens":133}}`))
+	}))
+	defer upstream.Close()
+
+	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
+	reg := map[string]agents.Agent{
+		"auditor": {Name: "auditor", Tier: "haiku-tier", System: "Eres un auditor."},
+	}
+	res, err := s.RunAgent(reg, "auditor", "revisa el siguiente hallazgo", AgentCallOpts{})
+	if err != nil {
+		t.Fatalf("RunAgent fallo: %v", err)
+	}
+	if res.PromptTokens != 111 || res.CompletionTokens != 22 {
+		t.Fatalf("usage del agente no es el real del upstream (111/22): %+v / %+v",
+			res.PromptTokens, res.CompletionTokens)
+	}
+	if res.CostUSD <= 0 {
+		t.Fatalf("el costo del agente debe ser positivo sobre el usage real: %f", res.CostUSD)
 	}
 }
