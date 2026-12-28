@@ -120,10 +120,15 @@ type chatRequest struct {
 // execResult es la salida del cascade: texto para el cliente, los
 // tool_calls upstream crudos (dialecto OpenAI) y el finish_reason real.
 // Finish vacio significa "el upstream no senalo finish" -> stop por defecto.
+// PromptTokens/CompletionTokens son el uso REAL medido por el upstream;
+// 0 = no lo envio (mock, o upstream sin usage) y el caller cae a las
+// estimaciones locales.
 type execResult struct {
-	Text      string
-	ToolCalls json.RawMessage
-	Finish    string
+	Text             string
+	ToolCalls        json.RawMessage
+	Finish           string
+	PromptTokens     int
+	CompletionTokens int
 }
 
 // streamHooks conecta el cascade con el wire del cliente en streaming.
@@ -909,7 +914,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.metrics.qualityPass.Add(1)
 		setAutotierHeaders(w, hitResp, true)
 		if req.Stream {
-			writeSSE(w, hitResp.Choices[0].Message.Content, hitResp.ID)
+			// El hit sirve el usage REAL medido en el miss original (el
+			// que guardo la respuesta cacheada); fabricar uno aqui
+			// volvia a ser estimaciones con prompt=longitud de la respuesta.
+			writeSSE(w, hitResp.Choices[0].Message.Content, hitResp.ID,
+				hitResp.Usage.PromptTokens, hitResp.Usage.CompletionTokens)
 			return
 		}
 		writeJSON(w, hitResp)
@@ -991,8 +1000,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	latency := time.Since(start)
 
 	final := catalog.ByID(catalog.Default(), tier)
+	// Uso REAL cuando el upstream lo mando (ver #39): las estimaciones
+	// solo son fallback (mock, upstream sin usage). El costo, el ahorro,
+	// el registro y el usage de los tres wire formats se calculan de los
+	// numeros que aqui queden - con estimaciones eran mentira de
+	// precision para un gateway que vende ahorro de costo.
 	inT := estIn
 	outT := estimateTokens(res.Text)
+	if res.PromptTokens > 0 || res.CompletionTokens > 0 {
+		inT, outT = res.PromptTokens, res.CompletionTokens
+	}
 	cost := 0.0
 	if final != nil {
 		cost = catalog.CostFor(*final, inT, outT)
@@ -1072,7 +1089,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			writeSSEFinish(w, resp.ID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Choices[0].FinishReason)
 			return
 		}
-		writeSSE(w, res.Text, resp.ID)
+		writeSSE(w, res.Text, resp.ID, inT, outT)
 		return
 	}
 	writeJSON(w, resp)
@@ -1120,6 +1137,11 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 	}
 	upstream := strings.TrimRight(s.cfg.UpstreamURL, "/") + "/chat/completions"
 	payload := upstreamPayload(model, prompt, outTokens, true, fwd)
+	// El gateway pide usage al upstream EN NOMBRE del cliente: sin
+	// stream_options el upstream no emite el chunk final de usage y el
+	// cliente recibia estimaciones locales como si fueran conteos reales
+	// (la via no-stream ya los trae; solo el stream los perdia).
+	payload["stream_options"] = map[string]any{"include_usage": true}
 	b, _ := json.Marshal(payload)
 	client := &http.Client{Timeout: s.upstreamTimeout(tier)}
 	upReq, err := http.NewRequest(http.MethodPost, upstream, bytes.NewReader(b))
@@ -1142,6 +1164,10 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 	}
 	var acc strings.Builder
 	finish := ""
+	var usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for scanner.Scan() {
@@ -1161,8 +1187,20 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
+			Usage *struct {
+				PromptTokens     int `json:"prompt_tokens"`
+				CompletionTokens int `json:"completion_tokens"`
+			} `json:"usage"`
 		}
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil || len(chunk.Choices) == 0 {
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue
+		}
+		// Chunk de usage (include_usage): choices vacio, antes de [DONE].
+		// El guard len(Choices)==0 lo descartaba aunque se hubiera pedido.
+		if chunk.Usage != nil {
+			usage = chunk.Usage
+		}
+		if len(chunk.Choices) == 0 {
 			continue
 		}
 		choice := chunk.Choices[0]
@@ -1183,9 +1221,24 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return execResult{Text: acc.String(), Finish: finish}, err
+		return streamResult(acc.String(), finish, usage), err
 	}
-	return execResult{Text: acc.String(), Finish: finish}, nil
+	return streamResult(acc.String(), finish, usage), nil
+}
+
+// streamResult arma el execResult del stream con el usage real cuando el
+// upstream lo envio; 0/0 si no (mock, upstream sin include_usage) y el
+// caller cae a las estimaciones.
+func streamResult(text, finish string, usage *struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+}) execResult {
+	res := execResult{Text: text, Finish: finish}
+	if usage != nil {
+		res.PromptTokens = usage.PromptTokens
+		res.CompletionTokens = usage.CompletionTokens
+	}
+	return res
 }
 
 // complete llama al upstream o al mock determinista. fwd lleva los campos
@@ -1223,6 +1276,11 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 			Text:      parsed.Choices[0].Message.Content,
 			ToolCalls: parsed.Choices[0].Message.ToolCalls,
 			Finish:    parsed.Choices[0].FinishReason,
+			// El upstream ya trae el conteo real en la respuesta no-stream;
+			// antes se parseaba y se descartaba, y el cliente recibia
+			// estimaciones locales como si fueran usage.
+			PromptTokens:     parsed.Usage.PromptTokens,
+			CompletionTokens: parsed.Usage.CompletionTokens,
 		}, nil
 	}
 	var generic struct {
@@ -1448,7 +1506,13 @@ func writeSSEFinish(w http.ResponseWriter, id string, promptTokens, completionTo
 // writeSSE emite la respuesta en Server-Sent Events (clientes como OpenCode
 // piden stream:true). Trocea en 3 partes, cierra con finish_reason:stop
 // (sin esto algunos SDK repiten la llamada en loop) y luego [DONE].
-func writeSSE(w http.ResponseWriter, text, id string) {
+// writeSSE emite la respuesta cacheada en Server-Sent Events (clientes
+// como OpenCode piden stream:true). Trocea en 3 partes, cierra con
+// finish_reason:stop (sin esto algunos SDK repiten la llamada en loop)
+// y usage con los tokens REALES del hit (los guardados en el cache al
+// miss original): fabricarlos aqui volvia a reportar estimaciones, y
+// prompt_tokens era la longitud de la propia respuesta.
+func writeSSE(w http.ResponseWriter, text, id string, promptTokens, completionTokens int) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1480,8 +1544,8 @@ func writeSSE(w http.ResponseWriter, text, id string) {
 			{"index": 0, "delta": map[string]string{}, "finish_reason": "stop"},
 		},
 		"usage": map[string]int{
-			"prompt_tokens": estimateTokens(text), "completion_tokens": estimateTokens(text),
-			"total_tokens": 2 * estimateTokens(text),
+			"prompt_tokens": promptTokens, "completion_tokens": completionTokens,
+			"total_tokens": promptTokens + completionTokens,
 		},
 	})
 	fmt.Fprint(w, "data: [DONE]\n\n")

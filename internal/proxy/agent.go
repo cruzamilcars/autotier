@@ -422,7 +422,9 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 	}
 	s.mu.Unlock()
 	if req.Stream {
-		writeSSE(w, res.Text, out.ID)
+		// La via de agentes mantiene sus estimaciones propias (frontera
+		// documentada; el usage real del upstream fluye por handleChat).
+		writeSSE(w, res.Text, out.ID, out.Usage.PromptTokens, out.Usage.CompletionTokens)
 		return
 	}
 	writeJSON(w, out)
