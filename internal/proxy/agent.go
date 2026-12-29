@@ -28,6 +28,12 @@ type AgentCallOpts struct {
 	Mode        policy.Mode
 	Deny        []string // tiers vetados (fail closed si no queda alternativa)
 	Pin         string   // tier forzado por el usuario (gana a todo salvo deny)
+	// Sampling: los parametros de muestreo/control crudos del chatRequest
+	// del cliente (temperature/top_p/...). Sin esto, un chat con
+	// temperature:0 y @mencion corria la parte del agente con el default
+	// del upstream: determinismo a medias (frontera de #38). Los sub-
+	// agentes lo heredan en la delegacion; nil = sin muestreo (MCP).
+	Sampling *chatRequest
 }
 
 type SubCall struct {
@@ -61,9 +67,13 @@ type AgentResult struct {
 }
 
 // execute corre el cascade barato-primero para un prompt ya resuelto.
-// Extraido del handler para reusarlo en llamadas de agentes.
-func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string) (res execResult, finalTier string, prov *provider.Candidate, escalations int, err error) {
-	return s.executeStream(tier, prompt, estOut, forceFail, &chatRequest{TestsFailed: testsFailed}, deny, nil)
+// Extraido del handler para reusarlo en llamadas de agentes. sampling
+// (puede ser nil) arrastra el muestreo/control crudo del cliente al
+// chatRequest interno de la ejecucion.
+func (s *Server) execute(tier, prompt string, estOut int, forceFail, testsFailed bool, deny []string, sampling *chatRequest) (res execResult, finalTier string, prov *provider.Candidate, escalations int, err error) {
+	internal := &chatRequest{TestsFailed: testsFailed}
+	applySampling(internal, sampling)
+	return s.executeStream(tier, prompt, estOut, forceFail, internal, deny, nil)
 }
 
 // executeStream es execute con streaming real: h.onDelta recibe cada chunk
@@ -213,7 +223,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 			Parent: a.Name, Depth: o.Depth + 1,
 			MaxTokens: o.MaxTokens, TestsFailed: o.TestsFailed,
 			MinTier: o.MinTier, MaxCostUSD: o.MaxCostUSD, Mode: mode,
-			Deny: deny,
+			Deny: deny, Sampling: o.Sampling, // los sub-agentes heredan el muestreo
 		})
 		if err != nil {
 			return res, err
@@ -296,7 +306,7 @@ func (s *Server) RunAgent(reg map[string]agents.Agent, name, task string, o Agen
 	}
 
 	start := time.Now()
-	execRes, finalTier, prov, esc, err := s.execute(tier, fullPrompt, estOut, o.ForceFail, o.TestsFailed, deny)
+	execRes, finalTier, prov, esc, err := s.execute(tier, fullPrompt, estOut, o.ForceFail, o.TestsFailed, deny, o.Sampling)
 	if err != nil {
 		return res, err
 	}
@@ -397,6 +407,7 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 		MaxTokens: maxT, TestsFailed: req.TestsFailed, ForceFail: forceFail,
 		MinTier: s.cfg.MinTier, MaxCostUSD: s.cfg.MaxCostUSD, Mode: s.cfg.Mode,
 		Deny: deny, Pin: firstNonEmpty(r.Header.Get("X-Autotier-Pin"), req.Pin),
+		Sampling: &req, // el muestreo/control crudo del cliente fluye al agente
 	})
 	if err != nil {
 		code := http.StatusBadRequest
@@ -437,7 +448,10 @@ func (s *Server) serveAgent(w http.ResponseWriter, r *http.Request, agentName st
 	out.Router.Decider = res.Decider
 
 	s.mu.Lock()
-	s.cache[cacheKey(req.Model, res.Agent, prompt)] = cacheEntry{resp: out, at: time.Now()}
+	// El fingerprint del muestreo entra en la clave: dos runs del mismo
+	// agente con distinta temperatura no comparten respuesta (mismo
+	// criterio que chatCacheKey en el path de chat).
+	s.cache[cacheKey(req.Model, res.Agent, prompt+"\x00"+samplingFingerprint(&req))] = cacheEntry{resp: out, at: time.Now()}
 	if len(s.cache) > s.cacheMaxEntries() {
 		s.evictOldestCacheEntries()
 	}
