@@ -119,13 +119,14 @@ type chatRequest struct {
 	// crudo que el muestreo (#38). user alimenta el abuse-tracking del
 	// upstream (limites por end-user); parallel_tool_calls=false lo fijan
 	// los harnesses deterministas; logprobs/top_logprobs piden la
-	// distribucion de confianza para evals. n y logit_bias quedan fuera
-	// (ver CHANGELOG): n cambia la forma de la respuesta y logit_bias el
-	// vocabulario — frontera documentada.
+	// distribucion de confianza para evals; logit_bias sesga el
+	// vocabulario (constrained generation: tokens prohibidos/forzados).
+	// n queda fuera (ver CHANGELOG): cambia la forma de la respuesta.
 	User              json.RawMessage `json:"user,omitempty"`
 	ParallelToolCalls json.RawMessage `json:"parallel_tool_calls,omitempty"`
 	Logprobs          json.RawMessage `json:"logprobs,omitempty"`
 	TopLogprobs       json.RawMessage `json:"top_logprobs,omitempty"`
+	LogitBias         json.RawMessage `json:"logit_bias,omitempty"`
 }
 
 // execResult es la salida del cascade: texto para el cliente, los
@@ -282,6 +283,9 @@ func upstreamPayload(model, prompt string, outTokens int, stream bool, fwd *chat
 	}
 	if len(fwd.TopLogprobs) > 0 {
 		payload["top_logprobs"] = fwd.TopLogprobs
+	}
+	if len(fwd.LogitBias) > 0 {
+		payload["logit_bias"] = fwd.LogitBias
 	}
 	return payload
 }
@@ -793,7 +797,7 @@ func cacheKey(model, agent, text string) string {
 // tests blancos la reconstruyan sin duplicar el formato.
 func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string, forceFail bool) string {
 	keyMsgs, _ := json.Marshal(req.Messages)
-	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s\x01user=%s\x01parallel_tool_calls=%s\x01logprobs=%s\x01top_logprobs=%s",
+	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s\x01user=%s\x01parallel_tool_calls=%s\x01logprobs=%s\x01top_logprobs=%s\x01logit_bias=%s",
 		keyMsgs, effectiveOutTokens(req), hasTools,
 		rawField(req.Tools), rawField(req.ToolChoice), rawField(req.ResponseFormat),
 		rawField(req.ReasoningEffort), req.TestsFailed, forceFail,
@@ -801,7 +805,7 @@ func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string,
 		rawField(req.Temperature), rawField(req.TopP), rawField(req.Seed),
 		rawField(req.Stop), rawField(req.PresencePenalty), rawField(req.FrequencyPenalty),
 		rawField(req.User), rawField(req.ParallelToolCalls),
-		rawField(req.Logprobs), rawField(req.TopLogprobs))
+		rawField(req.Logprobs), rawField(req.TopLogprobs), rawField(req.LogitBias))
 	return cacheKey(req.Model, "", cacheText)
 }
 
