@@ -204,7 +204,20 @@ func (s *State) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0644)
+	// Escritura atomica: WriteFile directo truncaba el archivo si el
+	// proceso moria a mitad (corte de energia / kill) y el siguiente
+	// arranque perdia el estado del bandit. temp + rename en el mismo
+	// volumen es atomico: el destino siempre queda completo, o es el
+	// archivo anterior intacto.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // sampleBeta via gammas (Marsaglia-Tsang, solo stdlib).
