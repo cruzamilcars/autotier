@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"math/rand"
+	"os"
 	"strings"
 	"time"
 
@@ -107,16 +108,25 @@ func cmdRoute(args []string) int {
 	if *learnPath != "" {
 		st, err := learn.Load(*learnPath)
 		if err != nil {
-			fmt.Println("learn error:", err)
-			return 1
+			// Fail-open con respaldo: un learn.json corrupto (corte de
+			// energia a mitad de una escritura) no debe romper el dry-run
+			// ni el arrancar el router (el server ya cae a fresh en New,
+			// proxy.go). El corrupto se preserva como *.corrupt para
+			// diagnostico y mandan las reglas.
+			backup := *learnPath + ".corrupt"
+			if rb, rerr := os.ReadFile(*learnPath); rerr == nil {
+				_ = os.WriteFile(backup, rb, 0644)
+			}
+			fmt.Println("learn corrupto (respaldado en " + backup + "): mandan las reglas")
+		} else {
+			out := st.Override(learn.Input{
+				RulesTier:  dec.Tier,
+				Eligible:   catalog.Eligible(models, domain, dec.MinScore),
+				Complexity: complexity, Domain: domain,
+				RNG: rand.New(rand.NewSource(time.Now().UnixNano())),
+			})
+			fmt.Printf("learn diria: %s (%s)\n", out.Tier, out.Reason)
 		}
-		out := st.Override(learn.Input{
-			RulesTier:  dec.Tier,
-			Eligible:   catalog.Eligible(models, domain, dec.MinScore),
-			Complexity: complexity, Domain: domain,
-			RNG: rand.New(rand.NewSource(time.Now().UnixNano())),
-		})
-		fmt.Printf("learn diria: %s (%s)\n", out.Tier, out.Reason)
 	}
 	fmt.Println("nota: dry-run, $0 gastados, 0 llamadas a modelos.")
 	return 0
