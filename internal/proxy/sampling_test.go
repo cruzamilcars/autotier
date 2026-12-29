@@ -44,7 +44,7 @@ func TestUpstreamReceivesSamplingParams(t *testing.T) {
 	defer upstream.Close()
 
 	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
-	rec := postChat(t, s, bodyDeChat(`"temperature":0,"top_p":0.5,"seed":7,"stop":["FIN"],"presence_penalty":0.25,"frequency_penalty":-0.5,"user":"end-user-42","parallel_tool_calls":false,"logprobs":true,"top_logprobs":5`))
+	rec := postChat(t, s, bodyDeChat(`"temperature":0,"top_p":0.5,"seed":7,"stop":["FIN"],"presence_penalty":0.25,"frequency_penalty":-0.5,"user":"end-user-42","parallel_tool_calls":false,"logprobs":true,"top_logprobs":5,"logit_bias":{"50256":-100}`))
 	if rec.Code != 200 {
 		t.Fatalf("request fallo: code=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -59,6 +59,7 @@ func TestUpstreamReceivesSamplingParams(t *testing.T) {
 		`"parallel_tool_calls":false`,
 		`"logprobs":true`,
 		`"top_logprobs":5`,
+		`"logit_bias":{"50256":-100}`,
 	} {
 		if !strings.Contains(string(gotBody), want) {
 			t.Fatalf("el upstream no recibio %s: %s", want, gotBody)
@@ -82,6 +83,7 @@ func TestAbsentSamplingParamsNotForwarded(t *testing.T) {
 		`"temperature"`, `"top_p"`, `"seed"`, `"stop"`,
 		`"presence_penalty"`, `"frequency_penalty"`,
 		`"user":"`, `"parallel_tool_calls"`, `"logprobs"`, `"top_logprobs"`,
+		`"logit_bias"`,
 	} {
 		if strings.Contains(string(gotBody), absent) {
 			t.Fatalf("el upstream recibio %s sin que el cliente lo pidiera: %s", absent, gotBody)
@@ -229,6 +231,7 @@ func TestChatCacheKeyCoversSampling(t *testing.T) {
 		"parallel_tc":   func(r *chatRequest) { r.ParallelToolCalls = json.RawMessage("false") },
 		"logprobs":      func(r *chatRequest) { r.Logprobs = json.RawMessage("true") },
 		"top_logprobs":  func(r *chatRequest) { r.TopLogprobs = json.RawMessage("5") },
+		"logit_bias":    func(r *chatRequest) { r.LogitBias = json.RawMessage(`{"50256":-100}`) },
 	}
 	for name, mut := range cases {
 		if with(mut) == k {
