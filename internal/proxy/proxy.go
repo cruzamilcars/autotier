@@ -127,6 +127,11 @@ type chatRequest struct {
 	Logprobs          json.RawMessage `json:"logprobs,omitempty"`
 	TopLogprobs       json.RawMessage `json:"top_logprobs,omitempty"`
 	LogitBias         json.RawMessage `json:"logit_bias,omitempty"`
+	// n: numero de alternativas. n=1 (o ausente, el default) pasa tal cual;
+	// n>1 -> 400 honesto: el gateway entrega UNA respuesta por request
+	// (cascade/gate/cache disenados para 1 choice) y descartarlo en
+	// silencio haria que el cliente creyera tener N alternativas.
+	N json.RawMessage `json:"n,omitempty"`
 }
 
 // execResult es la salida del cascade: texto para el cliente, los
@@ -286,6 +291,11 @@ func upstreamPayload(model, prompt string, outTokens int, stream bool, fwd *chat
 	}
 	if len(fwd.LogitBias) > 0 {
 		payload["logit_bias"] = fwd.LogitBias
+	}
+	// n=1 explicito viaja tal cual (paridad cruda); n>1 nunca llega aqui
+	// (400 honesto en el handler).
+	if len(fwd.N) > 0 {
+		payload["n"] = fwd.N
 	}
 	return payload
 }
@@ -891,6 +901,22 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
+	}
+	// n>1 -> 400 honesto: el gateway entrega UNA respuesta por request
+	// (cascade/gate/cache disenados para 1 choice). Descartarlo en silencio
+	// haria que el cliente creyera tener N alternativas y recibiera una.
+	// n=1 o ausente (el default) siguen su camino; n no-numerico -> 400
+	// (no se adivina la intencion).
+	if len(req.N) > 0 {
+		var n int
+		if err := json.Unmarshal(req.N, &n); err != nil || n < 1 || n > 128 {
+			http.Error(w, "n: se requiere un entero entre 1 y 128 (el gateway entrega una respuesta por request; n>1 no esta soportado)", http.StatusBadRequest)
+			return
+		}
+		if n > 1 {
+			http.Error(w, "n>1 no esta soportado por este gateway: entrega una respuesta por request (cascade/gate/cache disenados para 1 choice). Usa n=1 o quita el campo.", http.StatusBadRequest)
+			return
+		}
 	}
 	forceFail := r.Header.Get("X-Autotier-Force") == "fail-first"
 
