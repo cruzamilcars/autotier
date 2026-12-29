@@ -818,6 +818,44 @@ func rawField(b json.RawMessage) string {
 	return string(b)
 }
 
+// applySampling copia los parametros de muestreo/control crudos de src a
+// dst, campo a campo. El chatRequest interno de la via de agentes no lleva
+// Messages (el prompt del agente va aparte); solo hereda el muestreo del
+// cliente — un chat con temperature:0 y @mencion no puede correr la parte
+// del agente con el default del upstream (determinismo a medias, frontera
+// de #38). Nil-safe: sin src, dst queda como esta (MCP, sin muestreo).
+func applySampling(dst, src *chatRequest) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.Temperature = src.Temperature
+	dst.TopP = src.TopP
+	dst.Seed = src.Seed
+	dst.Stop = src.Stop
+	dst.PresencePenalty = src.PresencePenalty
+	dst.FrequencyPenalty = src.FrequencyPenalty
+	dst.User = src.User
+	dst.ParallelToolCalls = src.ParallelToolCalls
+	dst.Logprobs = src.Logprobs
+	dst.TopLogprobs = src.TopLogprobs
+	dst.LogitBias = src.LogitBias
+}
+
+// samplingFingerprint: los campos de muestreo en crudo para la clave del
+// cache de agentes — dos runs del mismo agente con distinta temperatura no
+// comparten respuesta (mismo criterio que chatCacheKey).
+func samplingFingerprint(src *chatRequest) string {
+	if src == nil {
+		return ""
+	}
+	return strings.Join([]string{
+		rawField(src.Temperature), rawField(src.TopP), rawField(src.Seed),
+		rawField(src.Stop), rawField(src.PresencePenalty), rawField(src.FrequencyPenalty),
+		rawField(src.User), rawField(src.ParallelToolCalls),
+		rawField(src.Logprobs), rawField(src.TopLogprobs), rawField(src.LogitBias),
+	}, "\x00")
+}
+
 // estimateTokens ~ len/4, suficiente para presupuesto y ventana en MVP.
 func estimateTokens(text string) int {
 	n := len(text) / 4
