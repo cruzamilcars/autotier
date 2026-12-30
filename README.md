@@ -31,10 +31,16 @@ the frontier model, and the routing improves with use.
   `Beta(2,1)` prior: cheap arms are explored first, evidence (≥ `min pulls`)
   can promote a tier down (`learned-cheaper`) or up (`learned-escalate`).
   Empty learn state = deterministic cold start (the eval suite never moves).
-- **Universal proxy** — OpenAI-compatible (`/v1/chat/completions`,
+- **Universal proxy** - OpenAI-compatible (`/v1/chat/completions`,
   `/v1/responses`, `/v1/models`) and Anthropic-native (`/v1/messages`,
   `/v1/messages/count_tokens`) with real SSE streaming, response cache,
   request bodies capped at 4 MiB (explicit `413`), and JSONL cost logs.
+  Sampling params (`temperature`, `top_p`, `seed`, `stop`, penalties,
+  `user`, `parallel_tool_calls`, `logprobs`, `top_logprobs`, `logit_bias`)
+  pass through raw and are part of the response cache key. Known limit:
+  `n > 1` answers an explicit `400` (one response per request — the
+  cascade, quality gate and cache are built for a single choice); `n=1`
+  or omitted is the default.
 - **Native adapters** — per-agent models for harnesses that support them;
   proxy for closed systems. Templates under `adapters/`.
 - **MCP server** — `autotier mcp serve` (stdio): `route_decide`, `agent_call`,
