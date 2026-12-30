@@ -127,6 +127,10 @@ type chatRequest struct {
 	Logprobs          json.RawMessage `json:"logprobs,omitempty"`
 	TopLogprobs       json.RawMessage `json:"top_logprobs,omitempty"`
 	LogitBias         json.RawMessage `json:"logit_bias,omitempty"`
+	// verbosity (GPT-5): low/medium/high en chat completions — el cliente
+	// controla la extension de la respuesta sin tocar max_tokens. Crudo:
+	// el upstream valida los valores.
+	Verbosity json.RawMessage `json:"verbosity,omitempty"`
 	// n: numero de alternativas. n=1 (o ausente, el default) pasa tal cual;
 	// n>1 -> 400 honesto: el gateway entrega UNA respuesta por request
 	// (cascade/gate/cache disenados para 1 choice) y descartarlo en
@@ -301,6 +305,11 @@ func upstreamPayload(model, prompt string, outTokens int, stream bool, fwd *chat
 	// (400 honesto en el handler).
 	if len(fwd.N) > 0 {
 		payload["n"] = fwd.N
+	}
+	// verbosity (GPT-5): el cliente controla la extension sin tocar
+	// max_tokens; crudo, el upstream valida low/medium/high.
+	if len(fwd.Verbosity) > 0 {
+		payload["verbosity"] = fwd.Verbosity
 	}
 	return payload
 }
@@ -812,7 +821,7 @@ func cacheKey(model, agent, text string) string {
 // tests blancos la reconstruyan sin duplicar el formato.
 func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string, forceFail bool) string {
 	keyMsgs, _ := json.Marshal(req.Messages)
-	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s\x01user=%s\x01parallel_tool_calls=%s\x01logprobs=%s\x01top_logprobs=%s\x01logit_bias=%s\x01n=%s",
+	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s\x01user=%s\x01parallel_tool_calls=%s\x01logprobs=%s\x01top_logprobs=%s\x01logit_bias=%s\x01n=%s\x01verbosity=%s",
 		keyMsgs, effectiveOutTokens(req), hasTools,
 		rawField(req.Tools), rawField(req.ToolChoice), rawField(req.ResponseFormat),
 		rawField(req.ReasoningEffort), req.TestsFailed, forceFail,
@@ -821,7 +830,7 @@ func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string,
 		rawField(req.Stop), rawField(req.PresencePenalty), rawField(req.FrequencyPenalty),
 		rawField(req.User), rawField(req.ParallelToolCalls),
 		rawField(req.Logprobs), rawField(req.TopLogprobs), rawField(req.LogitBias),
-		rawField(req.N))
+		rawField(req.N), rawField(req.Verbosity))
 	return cacheKey(req.Model, "", cacheText)
 }
 
