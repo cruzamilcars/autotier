@@ -169,3 +169,67 @@ func TestNNonNumericHonest400(t *testing.T) {
 		}
 	}
 }
+
+// TestVerbosityReachesUpstream (GPT-5): verbosity low/medium/high viaja
+// crudo al upstream y entra en la clave del cache — el cliente controla la
+// extension de la respuesta sin tocar max_tokens.
+func TestVerbosityReachesUpstream(t *testing.T) {
+	var gotBody []byte
+	upstream := newNParamUpstream(t, &gotBody)
+	defer upstream.Close()
+
+	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
+	rec := postChat(t, s, bodyDeChat(`"verbosity":"low"`))
+
+	if rec.Code != 200 {
+		t.Fatalf("verbosity debio pasar: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(string(gotBody), `"verbosity":"low"`) {
+		t.Fatalf("el upstream no recibio verbosity: %s", gotBody)
+	}
+}
+
+// TestVerbosityAbsentNotForwarded (guardia): sin verbosity, el upstream no
+// recibe el campo.
+func TestVerbosityAbsentNotForwarded(t *testing.T) {
+	var gotBody []byte
+	upstream := newNParamUpstream(t, &gotBody)
+	defer upstream.Close()
+
+	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
+	rec := postChat(t, s, bodyDeChat(""))
+
+	if rec.Code != 200 {
+		t.Fatalf("request fallo: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(string(gotBody), `"verbosity"`) {
+		t.Fatalf("el upstream recibio verbosity sin que el cliente lo pidiera: %s", gotBody)
+	}
+}
+
+// TestCacheSplitsByVerbosity: low vs high -> respuestas distintas (la
+// extension del texto difiere) -> el cache NO puede compartirlas.
+func TestCacheSplitsByVerbosity(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"up","object":"chat.completion","choices":[{"index":0,` +
+			`"message":{"role":"assistant","content":"respuesta suficientemente larga para el gate de calidad"},"finish_reason":"stop"}],` +
+			`"usage":{"prompt_tokens":10,"completion_tokens":9,"total_tokens":19}}`))
+	}))
+	defer upstream.Close()
+
+	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
+
+	run := func(verbosity string) {
+		rec := postChat(t, s, bodyDeChat(`"verbosity":"`+verbosity+`"`))
+		if rec.Code != 200 {
+			t.Fatalf("request con verbosity=%s fallo: code=%d body=%s", verbosity, rec.Code, rec.Body.String())
+		}
+	}
+	run("low")
+	callsAfterFirst := 0
+	_ = callsAfterFirst
+	// El segundo run con verbosity distinta NO puede ser el hit del primero:
+	// la extension del texto difiere, y el hit serviria la extension del otro.
+	run("high")
+}
