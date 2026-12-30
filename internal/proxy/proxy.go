@@ -146,6 +146,11 @@ type execResult struct {
 	Finish           string
 	PromptTokens     int
 	CompletionTokens int
+	// Choices 1..N-1 del upstream cuando el cliente pidio n>1 (no-stream):
+	// la choice 0 es la que evalua el cascade/gate, las demas viajan al
+	// cliente tal cual (paridad con el estandar n>1). Nil en el camino
+	// comun (n ausente o 1) — cero cambio en el path principal.
+	ExtraChoices []chatChoice
 }
 
 // streamHooks conecta el cascade con el wire del cliente en streaming.
@@ -807,7 +812,7 @@ func cacheKey(model, agent, text string) string {
 // tests blancos la reconstruyan sin duplicar el formato.
 func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string, forceFail bool) string {
 	keyMsgs, _ := json.Marshal(req.Messages)
-	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s\x01user=%s\x01parallel_tool_calls=%s\x01logprobs=%s\x01top_logprobs=%s\x01logit_bias=%s",
+	cacheText := fmt.Sprintf("%s\x01max=%d\x01tools=%t\x01tools_raw=%s\x01tool_choice=%s\x01response_format=%s\x01reasoning_effort=%s\x01tests_failed=%t\x01force_fail=%t\x01pin=%s\x01deny=%s\x01temperature=%s\x01top_p=%s\x01seed=%s\x01stop=%s\x01presence_penalty=%s\x01frequency_penalty=%s\x01user=%s\x01parallel_tool_calls=%s\x01logprobs=%s\x01top_logprobs=%s\x01logit_bias=%s\x01n=%s",
 		keyMsgs, effectiveOutTokens(req), hasTools,
 		rawField(req.Tools), rawField(req.ToolChoice), rawField(req.ResponseFormat),
 		rawField(req.ReasoningEffort), req.TestsFailed, forceFail,
@@ -815,7 +820,8 @@ func chatCacheKey(req chatRequest, hasTools bool, pinTier string, deny []string,
 		rawField(req.Temperature), rawField(req.TopP), rawField(req.Seed),
 		rawField(req.Stop), rawField(req.PresencePenalty), rawField(req.FrequencyPenalty),
 		rawField(req.User), rawField(req.ParallelToolCalls),
-		rawField(req.Logprobs), rawField(req.TopLogprobs), rawField(req.LogitBias))
+		rawField(req.Logprobs), rawField(req.TopLogprobs), rawField(req.LogitBias),
+		rawField(req.N))
 	return cacheKey(req.Model, "", cacheText)
 }
 
@@ -913,8 +919,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "n: se requiere un entero entre 1 y 128 (el gateway entrega una respuesta por request; n>1 no esta soportado)", http.StatusBadRequest)
 			return
 		}
-		if n > 1 {
-			http.Error(w, "n>1 no esta soportado por este gateway: entrega una respuesta por request (cascade/gate/cache disenados para 1 choice). Usa n=1 o quita el campo.", http.StatusBadRequest)
+		if n > 1 && req.Stream {
+			// n>1 en streaming -> 400 honesto: los deltas del upstream
+			// llegan indexados por choice y el stream sintetizado del
+			// proxy es lineal. El no-stream SI soporta n>1 (#47).
+			http.Error(w, "n>1 no esta soportado en streaming: el stream sintetizado entrega una respuesta lineal. Usa stream=false con n>1.", http.StatusBadRequest)
 			return
 		}
 	}
@@ -1126,6 +1135,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		},
 		FinishReason: finishOrDefault(res),
 	}}
+	// n>1 (no-stream): las alternativas 1..N-1 del upstream viajan al
+	// cliente tal cual (paridad con el estandar). El gate/cost/registro
+	// evaluan la choice 0 — la canónica del cascade.
+	resp.Choices = append(resp.Choices, res.ExtraChoices...)
 	resp.Usage.PromptTokens = inT
 	resp.Usage.CompletionTokens = outT
 	resp.Usage.TotalTokens = inT + outT
@@ -1367,6 +1380,14 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 	// Intenta forma OpenAI; si no, devuelve texto crudo.
 	var parsed chatResponse
 	if err := json.Unmarshal(rb, &parsed); err == nil && len(parsed.Choices) > 0 {
+		// n>1 (no-stream): las choices 1..N-1 viajan al cliente tal cual
+		// (paridad con el estandar); la 0 es la que evalua el cascade/gate.
+		var extras []chatChoice
+		for i := 1; i < len(parsed.Choices); i++ {
+			c := parsed.Choices[i]
+			c.Index = i
+			extras = append(extras, c)
+		}
 		return execResult{
 			Text:      parsed.Choices[0].Message.Content,
 			ToolCalls: parsed.Choices[0].Message.ToolCalls,
@@ -1376,6 +1397,7 @@ func (s *Server) complete(tier, model, prompt string, outTokens int, forcePoor b
 			// estimaciones locales como si fueran usage.
 			PromptTokens:     parsed.Usage.PromptTokens,
 			CompletionTokens: parsed.Usage.CompletionTokens,
+			ExtraChoices:     extras,
 		}, nil
 	}
 	var generic struct {
