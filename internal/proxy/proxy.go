@@ -155,6 +155,9 @@ type execResult struct {
 	// cliente tal cual (paridad con el estandar n>1). Nil en el camino
 	// comun (n ausente o 1) — cero cambio en el path principal.
 	ExtraChoices []chatChoice
+	// Streaming n>1: el passthrough crudo ya reenvio el cierre ([DONE]) del
+	// upstream — el caller NO añade su writeSSEFinish (duplicaria).
+	PassthroughDone bool
 }
 
 // streamHooks conecta el cascade con el wire del cliente en streaming.
@@ -928,13 +931,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "n: se requiere un entero entre 1 y 128 (el gateway entrega una respuesta por request; n>1 no esta soportado)", http.StatusBadRequest)
 			return
 		}
-		if n > 1 && req.Stream {
-			// n>1 en streaming -> 400 honesto: los deltas del upstream
-			// llegan indexados por choice y el stream sintetizado del
-			// proxy es lineal. El no-stream SI soporta n>1 (#47).
-			http.Error(w, "n>1 no esta soportado en streaming: el stream sintetizado entrega una respuesta lineal. Usa stream=false con n>1.", http.StatusBadRequest)
-			return
-		}
 	}
 	forceFail := r.Header.Get("X-Autotier-Force") == "fail-first"
 
@@ -1201,6 +1197,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if req.Stream {
 		if streamStarted {
+			if res.PassthroughDone {
+				// Streaming n>1: el passthrough crudo ya reenvio TODO el
+				// stream del upstream (deltas indexados, usage, [DONE]) —
+				// añadir el cierre del proxy duplicaria el [DONE].
+				return
+			}
 			// Passthrough ya emitio los deltas en vivo: solo cierre con el
 			// finish_reason real del upstream (tool_calls/stop/...).
 			writeSSEFinish(w, resp.ID, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Choices[0].FinishReason)
@@ -1285,6 +1287,17 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
 	}
+	// n>1 (streaming): los deltas del upstream llegan INDEXADOS por choice
+	// — el passthrough crudo los reenvia tal cual (el cliente OpenAI los
+	// acumula por index) y el proxy solo acumula el index 0 para el
+	// gate/cost. El stream sintetizado es lineal y romperia el multi-choice.
+	multi := false
+	if fwd != nil && len(fwd.N) > 0 {
+		var n int
+		if json.Unmarshal(fwd.N, &n) == nil && n > 1 {
+			multi = true
+		}
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for scanner.Scan() {
@@ -1294,10 +1307,16 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 		if data == "[DONE]" {
+			// Passthrough multi-choice: el cierre del upstream viaja tal
+			// cual (el writeSSEFinish del proxy duplicaria el [DONE]).
+			if multi && h != nil && h.onRaw != nil {
+				h.onRaw(data)
+			}
 			break
 		}
 		var chunk struct {
 			Choices []struct {
+				Index int `json:"index"`
 				Delta struct {
 					Content   string            `json:"content"`
 					ToolCalls []json.RawMessage `json:"tool_calls"`
@@ -1316,6 +1335,25 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 		// El guard len(Choices)==0 lo descartaba aunque se hubiera pedido.
 		if chunk.Usage != nil {
 			usage = chunk.Usage
+		}
+		// Passthrough multi-choice: TODOS los chunks del upstream (deltas
+		// indexados, finish de cada choice, chunk de usage) viajan crudos;
+		// el proxy solo acumula el index 0 para el gate/cost. El onDelta no
+		// corre (el crudo ya lleva el content — sin duplicados en el cliente).
+		if multi && h != nil && h.onRaw != nil {
+			h.onRaw(data)
+			for _, c := range chunk.Choices {
+				if c.Index != 0 {
+					continue
+				}
+				if c.FinishReason != nil && *c.FinishReason != "" {
+					finish = *c.FinishReason
+				}
+				if c.Delta.Content != "" {
+					acc.WriteString(c.Delta.Content)
+				}
+			}
+			continue
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -1338,9 +1376,9 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return streamResult(acc.String(), finish, usage), err
+		return streamResult(acc.String(), finish, usage, multi), err
 	}
-	return streamResult(acc.String(), finish, usage), nil
+	return streamResult(acc.String(), finish, usage, multi), nil
 }
 
 // streamResult arma el execResult del stream con el usage real cuando el
@@ -1349,8 +1387,8 @@ func (s *Server) completeStream(tier, model, prompt string, outTokens int, force
 func streamResult(text, finish string, usage *struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
-}) execResult {
-	res := execResult{Text: text, Finish: finish}
+}, multi bool) execResult {
+	res := execResult{Text: text, Finish: finish, PassthroughDone: multi}
 	if usage != nil {
 		res.PromptTokens = usage.PromptTokens
 		res.CompletionTokens = usage.CompletionTokens

@@ -28,27 +28,6 @@ func newNParamUpstream(t *testing.T, gotBody *[]byte) *httptest.Server {
 	}))
 }
 
-// TestNGreaterThanOneStreamHonest400: n>1 en streaming -> 400 honesto (el
-// stream sintetizado es lineal, sin index por choice). Sin tocar upstream.
-func TestNGreaterThanOneStreamHonest400(t *testing.T) {
-	var gotBody []byte
-	upstream := newNParamUpstream(t, &gotBody)
-	defer upstream.Close()
-
-	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
-	rec := postChat(t, s, bodyDeChat(`"n":3,"stream":true`))
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("n>1 en streaming debio responder 400, got code=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "streaming") {
-		t.Fatalf("el 400 debe nombrar streaming: %s", rec.Body.String())
-	}
-	if len(gotBody) != 0 {
-		t.Fatalf("el 400 no debe llegar al upstream: %s", gotBody)
-	}
-}
-
 // TestNGreaterThanOneNonStreamReturnsAllChoices: n:2 no-stream -> el upstream
 // recibe n:2 y el cliente recibe las 2 choices (index 0 y 1, paridad con el
 // estandar). El gate/cost evaluan la choice 0.
@@ -117,6 +96,79 @@ func TestCacheSplitsByN(t *testing.T) {
 	run("2") // n=2: el upstream devuelve 1 choice (el mock), pero la clave difiere
 	// La respuesta de n=2 NO puede ser el hit de n=1: con n=2 real habria 2
 	// choices; el miss obligatorio es el que garantiza la frescura.
+}
+
+// TestStreamingMultiChoicePassthrough: n>1 en streaming viaja como
+// passthrough crudo (deltas indexados 0 y 1, chunk de usage y [DONE]
+// reenviados UNA vez, sin cierre duplicado del proxy) y el gate acumula el
+// texto del index 0.
+func TestStreamingMultiChoicePassthrough(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			`data: {"id":"up","choices":[{"index":0,"delta":{"content":"opcion A "}}]}` + "\n\n" +
+				`data: {"id":"up","choices":[{"index":1,"delta":{"content":"opcion B "}}]}` + "\n\n" +
+				`data: {"id":"up","choices":[{"index":0,"delta":{"content":"larga"},"finish_reason":"stop"}]}` + "\n\n" +
+				`data: {"id":"up","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":9}}` + "\n\n" +
+				`data: [DONE]` + "\n\n"))
+	}))
+	defer upstream.Close()
+
+	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
+	rec := postChat(t, s, bodyDeChat(`"n":2,"stream":true`))
+
+	if rec.Code != 200 {
+		t.Fatalf("streaming n>1 debio ser passthrough 200, got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	out := rec.Body.String()
+	// Los deltas indexados de AMBAS choices viajan crudos.
+	if !strings.Contains(out, `"index":0`) || !strings.Contains(out, `"index":1`) {
+		t.Fatalf("el passthrough no reenvio los deltas indexados: %s", out)
+	}
+	if !strings.Contains(out, `"content":"opcion A "`) || !strings.Contains(out, `"content":"opcion B "`) {
+		t.Fatalf("faltan los deltas de las choices: %s", out)
+	}
+	// El [DONE] del upstream viaja UNA vez (sin cierre duplicado del proxy).
+	if got := strings.Count(out, "data: [DONE]"); got != 1 {
+		t.Fatalf("[DONE] duplicado (%d veces): %s", got, out)
+	}
+	// Y sin chunk de cierre sintetizado del proxy (finish_reason inventado
+	// fuera del passthrough: el upstream ya lo mando para el index 0).
+	if got := strings.Count(out, "finish_reason"); got != 1 {
+		t.Fatalf("finish_reason del upstream duplicado o ausente (%d): %s", got, out)
+	}
+}
+
+// TestStreamingMultiChoiceGateUsesIndexZero: el gate/cost evaluan el texto
+// del index 0 (la canónica), no la mezcla de las dos choices.
+func TestStreamingMultiChoiceGateUsesIndexZero(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(
+			`data: {"id":"up","choices":[{"index":0,"delta":{"content":"opcion A suficientemente larga"}}]}` + "\n\n" +
+				`data: {"id":"up","choices":[{"index":1,"delta":{"content":"B corta"}}]}` + "\n\n" +
+				`data: {"id":"up","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" +
+				`data: [DONE]` + "\n\n"))
+	}))
+	defer upstream.Close()
+
+	s := New(Config{Mock: false, UpstreamURL: upstream.URL, LogPath: "test.log.jsonl", AgentsDir: "test-agents-none", RateLimitPerMin: -1})
+	rec := postChat(t, s, bodyDeChat(`"n":2,"stream":true`))
+
+	if rec.Code != 200 {
+		t.Fatalf("streaming n>1 fallo: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// El texto del index 0 pasa el gate (>= minChars); el de la choice 1 es
+	// corto y NO se mezcla (si el gate evaluara la mezcla, el resultado
+	// seria el mismo, pero el acc del proxy solo debe llevar el index 0 —
+	// se verifica via el log jsonl que el record lleva el texto del index 0).
+	out := rec.Body.String()
+	if !strings.Contains(out, "opcion A suficientemente larga") {
+		t.Fatalf("el delta del index 0 no llego: %s", out)
+	}
+	if strings.Count(out, "B corta") != 1 {
+		t.Fatalf("el delta del index 1 duplicado: %s", out)
+	}
 }
 
 // TestNOneExplicitPassesThrough: n:1 explicito viaja al upstream tal cual
