@@ -36,11 +36,13 @@ the frontier model, and the routing improves with use.
   `/v1/messages/count_tokens`) with real SSE streaming, response cache,
   request bodies capped at 4 MiB (explicit `413`), and JSONL cost logs.
   Sampling params (`temperature`, `top_p`, `seed`, `stop`, penalties,
-  `user`, `parallel_tool_calls`, `logprobs`, `top_logprobs`, `logit_bias`)
-  pass through raw and are part of the response cache key. Known limit:
-  `n > 1` answers an explicit `400` (one response per request — the
-  cascade, quality gate and cache are built for a single choice); `n=1`
-  or omitted is the default.
+  `user`, `parallel_tool_calls`, `logprobs`, `top_logprobs`, `logit_bias`,
+  `verbosity`) pass through raw and are part of the response cache key.
+  `n` (number of alternatives) is supported too: `n=1` or omitted is the
+  default; `n > 1` non-streaming returns all choices from the upstream
+  (quality gate and cost evaluate choice 0, the canonical one) and
+  `n > 1` streaming is delivered as a raw passthrough of the indexed
+  deltas.
 - **Native adapters** — per-agent models for harnesses that support them;
   proxy for closed systems. Templates under `adapters/`.
 - **MCP server** — `autotier mcp serve` (stdio): `route_decide`, `agent_call`,
