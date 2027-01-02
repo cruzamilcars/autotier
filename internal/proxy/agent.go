@@ -99,7 +99,15 @@ func (s *Server) executeStream(tier, prompt string, estOut int, forceFail bool, 
 	testsFailed := req != nil && req.TestsFailed
 	for attempt := 0; attempt <= 2; attempt++ {
 		cands := provider.DefaultCandidates(finalTier)
-		prov = provider.Pick(cands)
+		// Circuit-breaker: los modelos con breaker abierto se saltan (fail-fast
+		// 502 inmediato en vez de esperar el timeout de un upstream caido).
+		allowed := make([]provider.Candidate, 0, len(cands))
+		for _, c := range cands {
+			if s.breaker.Allow(c.Model) {
+				allowed = append(allowed, c)
+			}
+		}
+		prov = provider.Pick(allowed)
 		if prov == nil {
 			return execResult{}, finalTier, nil, escalations, fmt.Errorf("no healthy provider for tier %s", finalTier)
 		}
@@ -134,10 +142,14 @@ func (s *Server) executeStream(tier, prompt string, estOut int, forceFail bool, 
 		text := res.Text
 		if err != nil && emitted && text != "" {
 			// Parcial ya emitido al cliente: se acepta, no se reintenta.
+			s.breaker.RecordFailure(prov.Model)
 			break
 		}
 		if err != nil {
-			// Circuit-breaker minimal: si falla el upstream, probar siguiente rung.
+			// Circuit-breaker: registrar el fallo del modelo (N fallos abren
+			// el breaker y el Pick lo salta — fail-fast sobre upstream caido).
+			s.breaker.RecordFailure(prov.Model)
+			// Escalacion: si falla el upstream, probar siguiente rung.
 			// El cascade nunca entra a un tier vetado: ahi termina (best effort).
 			if next, ok := escalateAllowed(finalTier, deny); ok {
 				finalTier = next
@@ -146,6 +158,7 @@ func (s *Server) executeStream(tier, prompt string, estOut int, forceFail bool, 
 			}
 			return execResult{}, finalTier, prov, escalations, err
 		}
+		s.breaker.RecordSuccess(prov.Model)
 		if g := gate.Check(text, testsFailed); !g.Pass && !emitted {
 			if next, ok := escalateAllowed(finalTier, deny); ok && attempt < 2 {
 				finalTier = next
