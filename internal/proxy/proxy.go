@@ -22,6 +22,7 @@ import (
 	"github.com/cruzamilcars/autotier/internal/gate"
 	"github.com/cruzamilcars/autotier/internal/learn"
 	"github.com/cruzamilcars/autotier/internal/policy"
+	"github.com/cruzamilcars/autotier/internal/provider"
 	"github.com/cruzamilcars/autotier/internal/store"
 )
 
@@ -364,6 +365,11 @@ type Server struct {
 	// este bucket, nunca el principal: sin la separacion, un atacante
 	// sin la key devolvia 429 a los clientes autenticados (CWE-770).
 	rlAnon *rateLimiter
+	// breaker: circuit-breaker por modelo — un upstream que falla N veces
+	// seguidas se abre por cooldown y el Pick lo salta: los requests sobre
+	// un upstream caido fallan FAST (502 inmediato del cascade) en vez de
+	// esperar el timeout completo (120s) en CADA request.
+	breaker *provider.Breaker
 	// inflight: slots de concurrencia (nil = off). Un request en vuelo
 	// toma un slot durante toda su vida (incluida la stream SSE) y lo
 	// devuelve al terminar; select sin bloqueo para rechazar al lleno.
@@ -481,7 +487,7 @@ func New(cfg Config) *Server {
 	} else if cfg.MaxInFlight == 0 {
 		cfg.MaxInFlight = defaultMaxInFlight
 	}
-	s := &Server{cfg: cfg, cache: map[string]cacheEntry{}, rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	s := &Server{cfg: cfg, cache: map[string]cacheEntry{}, rng: rand.New(rand.NewSource(time.Now().UnixNano())), breaker: provider.NewBreaker()}
 	if cfg.MaxInFlight > 0 {
 		s.inflight = make(chan struct{}, cfg.MaxInFlight)
 	}
